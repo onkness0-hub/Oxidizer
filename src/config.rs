@@ -258,15 +258,49 @@ fn prune_backups(root: &Path, keep: usize) {
     }
 }
 
+/// Допустимый id бэкапа: только цифры (unix-миллисекунды).
+/// Защищает от выхода из папки бэкапов через путь вида `..\state`.
+pub fn is_valid_backup_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 24 && id.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Читает описание бэкапа по id.
 pub fn read_backup_info(app_data: &Path, id: &str) -> Option<BackupInfo> {
+    if !is_valid_backup_id(id) {
+        return None;
+    }
     let path = backups_dir(app_data).join(id).join("meta.json");
     let bytes = fs::read(path).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Список всех сохранённых бэкапов, от новых к старым.
+pub fn list_backups(app_data: &Path) -> Vec<BackupInfo> {
+    let Ok(entries) = fs::read_dir(backups_dir(app_data)) else {
+        return Vec::new();
+    };
+    let mut items: Vec<BackupInfo> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let id = e.file_name().to_string_lossy().to_string();
+            read_backup_info(app_data, &id)
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.len().cmp(&a.id.len()))
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    items
+}
+
 /// Восстанавливает client.cfg из бэкапа.
 pub fn restore_backup(app_data: &Path, id: &str, config_path: &Path) -> Result<(), String> {
+    if !is_valid_backup_id(id) {
+        return Err("Некорректный идентификатор бэкапа".to_string());
+    }
     let backup_file = backups_dir(app_data).join(id).join("client.cfg");
     let bytes = fs::read(&backup_file).map_err(|e| format!("Не удалось прочитать бэкап: {e}"))?;
     write_atomic(config_path, &bytes)
@@ -285,6 +319,9 @@ pub struct AppState {
     pub manual_rust_path: Option<String>,
     #[serde(default)]
     pub last_backup_id: Option<String>,
+    /// Пользовательский лимит FPS; `None` — автоматический (герцовка экрана и потолок уровня).
+    #[serde(default)]
+    pub fps_target: Option<u32>,
 }
 
 fn default_schema() -> u32 {
@@ -297,6 +334,7 @@ impl Default for AppState {
             schema: 1,
             manual_rust_path: None,
             last_backup_id: None,
+            fps_target: None,
         }
     }
 }
@@ -367,5 +405,58 @@ mod tests {
         let read = read_backup_info(&tmp.join("data"), &info.id).unwrap();
         assert_eq!(read.changes_count, 1);
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn backup_ids_are_validated() {
+        assert!(is_valid_backup_id("1735300000000"));
+        assert!(!is_valid_backup_id(""));
+        assert!(!is_valid_backup_id("../state"));
+        assert!(!is_valid_backup_id("12/34"));
+        assert!(!is_valid_backup_id("12\\34"));
+        assert!(!is_valid_backup_id("abc"));
+        assert!(!is_valid_backup_id(&"9".repeat(25)));
+    }
+
+    #[test]
+    fn lists_backups_newest_first_and_ignores_garbage() {
+        let tmp = std::env::temp_dir().join(format!("oxidizer-list-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let data = tmp.join("data");
+        let root = backups_dir(&data);
+        let write = |id: &str, created_at: i64| {
+            let dir = root.join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let info = BackupInfo {
+                id: id.to_string(),
+                created_at,
+                config_path: "C:\\Rust\\cfg\\client.cfg".to_string(),
+                changes_count: 3,
+                tier_name: "Тест".to_string(),
+                gpu: "GPU".to_string(),
+            };
+            fs::write(dir.join("meta.json"), serde_json::to_vec(&info).unwrap()).unwrap();
+            fs::write(dir.join("client.cfg"), b"a \"1\"\n").unwrap();
+        };
+        write("100", 1000);
+        write("200", 3000);
+        write("300", 2000);
+        fs::create_dir_all(root.join("not-a-backup")).unwrap();
+        fs::create_dir_all(root.join("400")).unwrap(); // без meta.json
+        let list = list_backups(&data);
+        let ids: Vec<&str> = list.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, vec!["200", "300", "100"]);
+        assert!(read_backup_info(&data, "../data").is_none());
+        assert!(restore_backup(&data, "../data", &tmp.join("client.cfg")).is_err());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn state_without_fps_target_loads_with_defaults() {
+        let state: AppState = serde_json::from_str(r#"{"schema":1}"#).unwrap();
+        assert_eq!(state.fps_target, None);
+        assert_eq!(state.last_backup_id, None);
+        let state: AppState = serde_json::from_str(r#"{"schema":1,"fpsTarget":90}"#).unwrap();
+        assert_eq!(state.fps_target, Some(90));
     }
 }

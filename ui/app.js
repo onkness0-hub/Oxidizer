@@ -12,6 +12,8 @@
     rust: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8 20 7.4v9.2L12 21.2 4 16.6V7.4Z"/><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3.4M20 7.4l-3 1.7M20 16.6l-3-1.7M12 21.2v-3.4M4 16.6l3-1.7M4 7.4l3 1.7"/></svg>',
     shield: '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.8 19.5 6v6c0 4.6-3.1 7.8-7.5 9.2C7.6 19.8 4.5 16.6 4.5 12V6Z"/><path d="m8.7 12.2 2.2 2.3 4.5-4.6"/></svg>',
     play: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.2v13.6L19.5 12Z"/></svg>',
+    gauge: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.2 17a8.6 8.6 0 1 1 15.6 0"/><path d="m12 14 3.8-4.2"/><circle cx="12" cy="14.4" r="1.5"/><path d="M5 20h14"/></svg>',
+    history: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4.5V9h4.5"/><path d="M12 8v4.4l3 1.8"/></svg>',
   };
   const BLOCK_ICONS = {
     search: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m15.6 15.6 4.6 4.6"/></svg>',
@@ -200,6 +202,7 @@
       hardware: outcome.hardware,
       log: outcome.log,
       backup: outcome.backup || null,
+      backups: outcome.backups || base.backups || [],
     });
   }
 
@@ -207,6 +210,8 @@
     state.busy = false;
     const continueAfterClose = state.autoStart;
     state.autoStart = false;
+    // Любое пересканирование возвращает на стартовый экран — старый результат больше не актуален.
+    state.outcome = null;
     if (!snap) {
       state.block = { code: 'unknown', message: 'Не удалось получить данные о системе.' };
       renderBlocked();
@@ -241,6 +246,7 @@
         renderResult();
         showScreen('result');
       } else {
+        state.outcome = null;
         state.block = (payload && payload.error) || { code: 'unknown', message: 'Неизвестная ошибка.' };
         renderBlocked();
         showScreen('blocked');
@@ -258,6 +264,10 @@
       case 'set_path': handleSetPathReply(payload); break;
       case 'update': handleUpdateReply(payload); break;
       case 'open_url': handleOpenUrlReply(payload); break;
+      case 'set_fps_target': handleSetFpsReply(payload); break;
+      case 'backups': handleBackupsReply(payload); break;
+      case 'restore_backup': handleRestoreBackupReply(payload); break;
+      case 'report': handleReportReply(payload); break;
       default: break;
     }
   };
@@ -277,6 +287,11 @@
     const stale = r.staleOptions || [];
     const threads = hw.cpuThreads || 0;
     const backup = s.backup || null;
+    const backups = s.backups || [];
+    const autoFps = Number(s.autoFps) || 60;
+    const pickedFps = s.fpsTarget == null ? null : Number(s.fpsTarget);
+    const manualFps = pickedFps && pickedFps > 0 && pickedFps < autoFps ? pickedFps : null;
+    const effectiveFps = manualFps || autoFps;
 
     const chips = [];
     chips.push(r.found ? '<span class="pill ok">Rust найдена</span>' : '<span class="pill bad">Rust не найдена</span>');
@@ -335,6 +350,11 @@
       rustKv += '<div class="kv"><span class="k">Движок в логе</span><span class="v">' + esc(logEngine) +
         (log.changeset ? ' · changeset ' + esc(log.changeset) : '') + '</span></div>';
     }
+    if (log.renderWidth && log.renderHeight) {
+      rustKv += '<div class="kv"><span class="k">Рендер в логе</span><span class="v">' +
+        esc(String(log.renderWidth)) + '×' + esc(String(log.renderHeight)) +
+        (log.renderMode ? ' · ' + esc(log.renderMode) : '') + '</span></div>';
+    }
     rustKv += '<div class="kv"><span class="k">Параметры запуска</span><span class="v">' +
       (r.launchOptions ? esc(r.launchOptions) : '<span class="muted">не заданы</span>') + '</span></div>';
     let rustWarn = '';
@@ -377,10 +397,30 @@
       ? 'лог Ferrite разобран'
       : 'лога Ferrite нет — профиль по системным данным';
 
+    // --- Лимит FPS: «Авто» или значение ниже автоматического ---
+    const fpsChoices = [30, 60, 75, 90, 100, 120, 144].filter((v) => v < autoFps);
+    let fpsBtns = '<button type="button" class="seg-btn' + (manualFps == null ? ' active' : '') + '" data-action="set-fps" data-fps="" aria-pressed="' + (manualFps == null) + '">Авто <span class="seg-num">' + esc(String(autoFps)) + '</span></button>';
+    fpsChoices.forEach((v) => {
+      fpsBtns += '<button type="button" class="seg-btn' + (manualFps === v ? ' active' : '') + '" data-action="set-fps" data-fps="' + v + '" aria-pressed="' + (manualFps === v) + '">' + v + '</button>';
+    });
+    const fpsBarHtml = '<div class="fps-bar card">' +
+      '<div class="fps-left">' +
+        '<span class="fps-icon">' + ICONS.gauge + '</span>' +
+        '<div class="fps-copy">' +
+          '<div class="fps-title">Лимит FPS <span class="fps-current' + (manualFps ? ' manual' : '') + '">' + esc(String(effectiveFps)) + ' FPS' + (manualFps ? ' · вручную' : ' · авто') + '</span></div>' +
+          '<div class="fps-sub">' + (manualFps
+            ? 'Выбран вручную: кадры выше ' + esc(String(effectiveFps)) + ' FPS не рисуются — меньше нагрузка и нагрев. Авто для этого железа — ' + esc(String(autoFps)) + ' FPS.'
+            : 'Авто: ' + esc(String(autoFps)) + ' FPS — минимум из герцовки экрана и потолка уровня профиля. Можно выбрать ниже: кадры не рисуются выше лимита, нагрузка и нагрев меньше.') +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+      '<div class="fps-options" role="group" aria-label="Лимит FPS">' + fpsBtns + '</div>' +
+    '</div>';
+
     $('startContent').innerHTML =
       '<div class="start-hero card">' +
-        '<div>' +
-          '<div class="eyebrow">Автоматический оптимизатор настроек Rust</div>' +
+        '<div class="hero-copy">' +
+          '<div class="eyebrow"><span class="eyebrow-dot"></span>Автоматический оптимизатор настроек Rust</div>' +
           '<h1 class="hero-title">Rust под твоё железо — <span>без ручных пресетов</span></h1>' +
           '<p class="hero-lead">Один клик: Oxidizer определит видеокарту и запас VRAM, разберёт лог Ferrite и сам подберёт параметры <code>client.cfg</code> под New Engine. Перед записью — резервная копия, после неё — кнопка «ИГРАТЬ».</p>' +
           '<div class="hero-chips">' + chips.join('') + '</div>' +
@@ -393,6 +433,8 @@
           '<div class="cta-meta">≈ 3 секунды · бэкап client.cfg автоматически</div>' +
         '</div>' +
       '</div>' +
+
+      fpsBarHtml +
 
       '<div class="section-head"><h2 class="section-title">Что увидел Oxidizer</h2><span class="section-count">' + esc(tierChip) + '</span></div>' +
       '<div class="hw-grid">' +
@@ -436,14 +478,22 @@
 
       '<div class="backup-bar card">' +
         '<div class="b-left">' + ICONS.shield + '<span>' + backupText + '</span></div>' +
-        '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+        '<div class="b-actions">' +
+          '<button type="button" class="btn btn-outline btn-sm" data-action="open-backup-history">' + ICONS.history + '<span>История бэкапов</span>' +
+            (backups.length ? '<span class="btn-count">' + esc(String(backups.length)) + '</span>' : '') + '</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="open-backups">Папка бэкапов</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="open-game-folder">Папка Rust</button>' +
         '</div>' +
       '</div>' +
-      '<div class="cta-meta" style="margin-top:12px">Oxidizer v' + esc(s.version || '') +
-        ' · не связан с Facepunch Studios и Valve · правки только в client.cfg при закрытой игре · ' +
-        '<button type="button" class="link-inline" data-action="check-update">Проверить обновления</button></div>';
+      '<div class="start-footer">' +
+        '<span class="start-footer-note">Oxidizer v' + esc(s.version || '') +
+          ' · не связан с Facepunch Studios и Valve · правки только в client.cfg при закрытой игре</span>' +
+        '<span class="footer-links">' +
+          '<button type="button" class="link-inline" data-action="check-update">Проверить обновления</button>' +
+          '<button type="button" class="link-inline" data-action="copy-report">Скопировать отчёт</button>' +
+          '<button type="button" class="link-inline" data-action="save-report">Сохранить отчёт</button>' +
+        '</span>' +
+      '</div>';
   }
 
   // -------------------------------------------------------- экран результата
@@ -461,6 +511,10 @@
     const tierNum = Number(p.tier.index) || 0;
     const tierPct = Math.round(((tierNum + 1) / 5) * 100);
     const stale = r.staleOptions || [];
+    const targetFps = Number(p.tier.targetFps) || 0;
+    const autoFps = Number(p.tier.autoTargetFps) || targetFps;
+    const manualFps = (p.tier.userTargetFps != null && Number(p.tier.userTargetFps) > 0 && Number(p.tier.userTargetFps) < autoFps)
+      ? Number(p.tier.userTargetFps) : null;
 
     const statusChip = applied
       ? '<span class="chip ok">Профиль применён</span>'
@@ -525,6 +579,13 @@
       ? esc(baseName(log.logFile) || 'client.log') + (log.pickedGpu ? ' · выбрана GPU ' + esc(log.pickedGpu.name) : '') +
         (log.vramOverBudgetMessages ? ' · выходов за бюджет VRAM: ' + esc(String(log.vramOverBudgetMessages)) : '')
       : 'лога ещё нет — профиль посчитан по системным данным']);
+    infoRows.push(['Лимит FPS', esc(String(targetFps)) + ' FPS · ' + (manualFps != null
+      ? 'выбрано вручную (авто — ' + esc(String(autoFps)) + ' FPS)'
+      : 'авто (герцовка экрана и потолок уровня)')]);
+    if (log.renderWidth && log.renderHeight) {
+      infoRows.push(['Рендер', esc(String(log.renderWidth)) + '×' + esc(String(log.renderHeight)) +
+        (log.renderMode ? ' · ' + esc(log.renderMode) : '')]);
+    }
     infoRows.push(['Бэкап', backup
       ? '#' + esc(backup.id) + ' · ' + esc(fmtDate(backup.createdAt)) + ' · профиль «' + esc(backup.tierName) +
         '» · изменений: ' + esc(String(backup.changesCount))
@@ -558,7 +619,7 @@
             '<div class="tier-cap">уровень</div></div>' +
           '</div>' +
           '<div class="tier-name">' + esc(p.tier.name) + '</div>' +
-          '<span class="tier-target">Цель · ' + esc(String(p.tier.targetFps)) + ' FPS' + (p.tier.vramSaver ? ' · VRAM-режим' : '') + '</span>' +
+          '<span class="tier-target">Цель · ' + esc(String(targetFps)) + ' FPS' + (manualFps != null ? ' · вручную' : '') + (p.tier.vramSaver ? ' · VRAM-режим' : '') + '</span>' +
           '<button type="button" class="btn-play" id="btnPlay" data-action="play">' + ICONS.play + '<span>ИГРАТЬ</span></button>' +
           '<div class="play-hint" id="playHint">Rust запустится через Steam с уже готовыми настройками</div>' +
           '<div class="side-links">' + rollbackLink +
@@ -571,7 +632,7 @@
         '<div class="stat"><div class="stat-value">' + esc(String(p.analyzed)) + '</div><div class="stat-label">Параметров проверено</div></div>' +
         '<div class="stat"><div class="stat-value ' + (changes.length ? 'amber' : '') + '">' + esc(String(changes.length)) + '</div><div class="stat-label">Изменено</div></div>' +
         '<div class="stat"><div class="stat-value ok">' + esc(String(p.kept)) + '</div><div class="stat-label">Оставлено как было</div></div>' +
-        '<div class="stat"><div class="stat-value">' + esc(String(p.tier.targetFps)) + '<span style="font-size:12px;color:var(--muted)"> FPS</span></div><div class="stat-label">Цель по кадрам</div></div>' +
+        '<div class="stat"><div class="stat-value">' + esc(String(targetFps)) + '<span class="stat-unit"> FPS</span></div><div class="stat-label">' + (manualFps != null ? 'Лимит вручную' : 'Цель по кадрам') + '</div></div>' +
       '</div>' +
 
       '<div class="section-head"><h2 class="section-title">' + (changes.length ? 'Что изменено в client.cfg' : 'Изменения в client.cfg') + '</h2>' +
@@ -581,13 +642,16 @@
       '<div class="section-head"><h2 class="section-title">Детали</h2><span class="section-count">' + esc(p.tier.tagline) + '</span></div>' +
       infoHtml +
       '<div class="result-footer">' +
-        '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
+        '<div class="footer-actions">' +
+          '<button type="button" class="btn btn-outline btn-sm" data-action="copy-report">Скопировать отчёт</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="save-report">Сохранить отчёт</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="open-backup-history">История бэкапов</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="open-backups">Папка бэкапов</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="open-game-folder">Папка Rust</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="rescan">Пересканировать</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="check-update">Проверить обновления</button>' +
         '</div>' +
-        '<span class="cta-meta" style="text-align:right">Oxidizer v' + esc((state.snap && state.snap.version) || '') + ' · правки только в client.cfg</span>' +
+        '<span class="cta-meta">Oxidizer v' + esc((state.snap && state.snap.version) || '') + ' · правки только в client.cfg</span>' +
       '</div>';
   }
 
@@ -783,11 +847,19 @@
         '<h3>Что делает Oxidizer</h3>' +
         '<div class="help-flow">' +
           '<div class="help-flow-item"><b>01 · СКАН</b>Железо из Windows: CPU, ОЗУ, GPU, VRAM, экран и ноутбук это или ПК.</div>' +
-          '<div class="help-flow-item"><b>02 · ЛОГ</b>Свежий лог Ferrite: выбранная Vulkan-карта, её VRAM и выходы за бюджет памяти.</div>' +
+          '<div class="help-flow-item"><b>02 · ЛОГ</b>Свежий лог Ferrite: выбранная Vulkan-карта, её VRAM, разрешение рендера и выходы за бюджет памяти.</div>' +
           '<div class="help-flow-item"><b>03 · КОНФИГ</b>Сверяет client.cfg с таблицей параметров New Engine и снижает только тяжёлое.</div>' +
           '<div class="help-flow-item"><b>04 · ИГРА</b>Бэкап, атомарная запись client.cfg и запуск Rust через Steam.</div>' +
         '</div>' +
-        '<p>Никаких пресетов на выбор: уровень профиля (от «Минимального» до «Максимального») и цель по FPS считаются из твоей видеокарты, объёма VRAM, ОЗУ, числа потоков CPU и герцовки экрана.</p>' +
+        '<p>Никаких пресетов на выбор: уровень профиля (от «Минимального» до «Максимального») и цель по FPS считаются из твоей видеокарты, объёма VRAM, ОЗУ, числа потоков CPU, герцовки экрана и разрешения рендера.</p>' +
+      '</div>' +
+      '<div class="help-block">' +
+        '<h3>Лимит FPS и разрешение рендера</h3>' +
+        '<ul class="help-list">' +
+          '<li><b>Авто.</b> Лимит FPS — меньшее из герцовки основного монитора и потолка уровня профиля (60 / 75 / 100 / 120 / 144 FPS, не ниже 30).</li>' +
+          '<li><b>Вручную.</b> На стартовом экране можно выбрать лимит ниже автоматического (30–120 FPS). Итог всегда равен меньшему из двух: поднять лимит выше автоматического или повысить нагрузку нельзя.</li>' +
+          '<li><b>Разрешение.</b> Если движок рендерит в 4K (≥ 3840×2160) при VRAM ≤ 6,5 ГБ или в 1440p и выше при VRAM ≤ 4,6 ГБ, уровень профиля ограничивается лёгким. Разрешение берётся из лога Ferrite, иначе — из основного дисплея. Пониженное разрешение уровень не повышает.</li>' +
+        '</ul>' +
       '</div>' +
       '<div class="help-block">' +
         '<h3>Что Oxidizer не делает</h3>' +
@@ -804,8 +876,12 @@
         '<div class="help-callout">Правила оптимизатора односторонние: он только снижает нагрузку. Если у тебя уже стоят более лёгкие настройки (например, дальность 500 вместо 1000) — они не повышаются, а параметры отклика вроде VSync и лимита FPS приводятся к правильным значениям.</div>' +
       '</div>' +
       '<div class="help-block">' +
-        '<h3>Бэкап и откат</h3>' +
-        '<p>Перед каждой записью исходный <code>client.cfg</code> сохраняется в <code>%LOCALAPPDATA%\\Oxidizer\\backups\\&lt;id&gt;\\client.cfg</code> вместе с описанием. Кнопка «Откатить» на экране результата возвращает последний бэкап на место. Хранятся 12 последних копий. Откат тоже требует закрытой игры.</p>' +
+        '<h3>Бэкапы и история</h3>' +
+        '<p>Перед каждой записью исходный <code>client.cfg</code> сохраняется в <code>%LOCALAPPDATA%\\Oxidizer\\backups\\&lt;id&gt;\\client.cfg</code> вместе с описанием. Хранятся 12 последних копий. Кнопка «Откатить» на экране результата возвращает активный бэкап, а «История бэкапов» показывает все копии (дата, профиль, GPU, число изменений) и позволяет восстановить любую из них. Восстановление и откат работают только при закрытой игре.</p>' +
+      '</div>' +
+      '<div class="help-block">' +
+        '<h3>Диагностический отчёт для issue</h3>' +
+        '<p>Кнопки «Скопировать отчёт» и «Сохранить отчёт» собирают текст для сообщения об ошибке: версия Oxidizer, железо, разбор лога Ferrite, план изменений, заметки и бэкап. Пути к профилю пользователя заменяются на <code>C:\\Users\\&lt;user&gt;</code>. Сохранённые отчёты лежат в <code>%LOCALAPPDATA%\\Oxidizer\\reports</code>. Отчёт никуда не отправляется автоматически.</p>' +
       '</div>' +
       '<div class="help-block">' +
         '<h3>Обновления</h3>' +
@@ -829,6 +905,8 @@
       sub: 'Автоматическая подстройка client.cfg Rust под New Engine (Ferrite)',
       body: helpHtml(),
       foot: '<button type="button" class="btn btn-ghost" data-action="check-update">Проверить обновления</button>' +
+        '<button type="button" class="btn btn-ghost" data-action="copy-report">Скопировать отчёт</button>' +
+        '<button type="button" class="btn btn-ghost" data-action="save-report">Сохранить отчёт</button>' +
         '<button type="button" class="btn btn-primary" data-action="modal-close">Понятно</button>',
     });
   }
@@ -930,6 +1008,195 @@
       foot: '<button type="button" class="btn btn-ghost" data-action="modal-close">Отмена</button>' +
         '<button type="button" class="btn btn-danger" data-action="rollback-confirm">Восстановить бэкап</button>',
     });
+  }
+
+  // ------------------------------------------------------- история бэкапов
+  function backupRowHtml(b, activeId) {
+    const active = b.id === activeId;
+    return '<div class="backup-row' + (active ? ' active' : '') + '">' +
+      '<div class="backup-row-main">' +
+        '<div class="backup-row-top">' +
+          '<span class="backup-date">' + esc(fmtDate(b.createdAt)) + '</span>' +
+          (active ? '<span class="chip ok">активный</span>' : '') +
+          '<span class="backup-id">#' + esc(b.id) + '</span>' +
+        '</div>' +
+        '<div class="backup-row-meta">' +
+          '<span class="backup-pill">' + esc(b.tierName || '—') + '</span>' +
+          '<span>' + esc(String(b.changesCount)) + ' ' + plural(b.changesCount, 'изменение', 'изменения', 'изменений') + '</span>' +
+          (b.gpu ? '<span class="backup-gpu">' + esc(b.gpu) + '</span>' : '') +
+        '</div>' +
+      '</div>' +
+      '<div class="backup-row-actions">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-action="restore-backup" data-id="' + esc(b.id) + '">Восстановить</button>' +
+      '</div>' +
+    '</div>';
+  }
+
+  function backupsBodyHtml(list, activeId) {
+    const backups = list || [];
+    if (!backups.length) {
+      return '<div class="backups-empty">' +
+        '<div class="empty-icon">' + ICONS.shield + '</div>' +
+        '<div><div class="empty-title">Бэкапов пока нет</div>' +
+        '<div class="empty-text">Перед первой записью Oxidizer сохранит исходный <code>client.cfg</code> — он появится здесь, и его можно будет вернуть в один клик.</div></div>' +
+      '</div>';
+    }
+    return '<p class="backups-lead">Перед каждой записью Oxidizer сохраняет исходный <code>client.cfg</code>. Восстановить можно любой из последних 12 бэкапов — только при закрытой игре. Активный бэкап создан последним СТАРТОМ: именно его возвращает кнопка «Откатить».</p>' +
+      '<div class="backup-list">' + backups.map((b) => backupRowHtml(b, activeId)).join('') + '</div>';
+  }
+
+  function activeBackupId() {
+    const snap = state.snap || {};
+    if (snap.backup && snap.backup.id) return snap.backup.id;
+    if (state.outcome && state.outcome.backup && state.outcome.backup.id) return state.outcome.backup.id;
+    return '';
+  }
+
+  function openBackupHistory() {
+    const snap = state.snap || {};
+    const list = (snap.backups && snap.backups.length ? snap.backups : (state.outcome && state.outcome.backups) || []);
+    openModal({
+      key: 'backups',
+      title: 'История бэкапов',
+      sub: list.length
+        ? 'Сохранено копий: ' + list.length + ' · хранятся последние 12'
+        : 'Резервные копии client.cfg',
+      body: backupsBodyHtml(list, activeBackupId()),
+      foot: '<button type="button" class="btn btn-ghost" data-action="open-backups">Открыть папку</button>' +
+        '<button type="button" class="btn btn-primary" data-action="modal-close">Готово</button>',
+    });
+    // Подтягиваем свежий список с диска (вдруг бэкапы менялись вне окна).
+    send({ cmd: 'list_backups' });
+  }
+
+  function handleBackupsReply(payload) {
+    if (payload && payload.ok) {
+      if (state.snap) state.snap.backups = payload.backups || [];
+      const root = $('modalRoot');
+      if (!root || root.hidden || root.getAttribute('data-modal') !== 'backups') return;
+      const body = root.querySelector('.modal-body');
+      if (body) body.innerHTML = backupsBodyHtml(payload.backups || [], activeBackupId());
+    }
+  }
+
+  function openRestoreConfirm(id) {
+    const snap = state.snap || {};
+    const pool = (snap.backups || []).concat(state.outcome && state.outcome.backups ? state.outcome.backups : []);
+    let b = pool.find((x) => x.id === id) || null;
+    if (!b && snap.backup && snap.backup.id === id) b = snap.backup;
+    if (!b && state.outcome && state.outcome.backup && state.outcome.backup.id === id) b = state.outcome.backup;
+    if (!b) { showToast('Бэкап не найден — открой историю ещё раз.', 'bad'); return; }
+    const isActive = b.id === activeBackupId();
+    openModal({
+      key: 'restore-confirm',
+      size: 'sm',
+      title: isActive ? 'Откатить настройки?' : 'Восстановить этот бэкап?',
+      sub: 'client.cfg вернётся к состоянию из резервной копии',
+      body: '<p class="confirm-text">Oxidizer заменит текущий <code>client.cfg</code> содержимым выбранного бэкапа. Значения, которые записаны в файл сейчас, будут заменены. Если Rust запущена, восстановление не сработает — сначала закрой игру.</p>' +
+        '<div class="confirm-meta">' +
+          '<span>Бэкап: <b>#' + esc(b.id) + '</b> · ' + esc(fmtDate(b.createdAt)) + '</span>' +
+          '<span>Профиль: ' + esc(b.tierName || '—') + ' · изменений в файле: ' + esc(String(b.changesCount)) + '</span>' +
+          '<span>Видеокарта: ' + esc(b.gpu || '—') + '</span>' +
+        '</div>',
+      foot: '<button type="button" class="btn btn-ghost" data-action="back-to-backups">Назад к списку</button>' +
+        '<button type="button" class="btn btn-danger" data-action="restore-backup-confirm" data-id="' + esc(b.id) + '">Восстановить бэкап</button>',
+    });
+  }
+
+  function doRestoreBackup(id) {
+    const btn = document.querySelector('[data-action="restore-backup-confirm"]');
+    if (btn) {
+      if (btn.disabled || !id) return;
+      btn.disabled = true;
+      btn.textContent = 'Восстанавливаем…';
+    }
+    send({ cmd: 'restore_backup', id: id });
+  }
+
+  function handleRestoreBackupReply(payload) {
+    if (payload && payload.ok && payload.bootstrap) {
+      closeModal();
+      state.outcome = null;
+      state.block = null;
+      state.snap = payload.bootstrap;
+      applyBootstrap(payload.bootstrap);
+      showToast('Готово: client.cfg восстановлен из бэкапа #' + (payload.restored || '') + '.', 'ok');
+    } else {
+      const btn = document.querySelector('[data-action="restore-backup-confirm"]');
+      if (btn) { btn.disabled = false; btn.textContent = 'Восстановить бэкап'; }
+      showToast((payload && payload.error && payload.error.message) || 'Не удалось восстановить бэкап.', 'bad');
+    }
+  }
+
+  // ------------------------------------------------------------ лимит FPS
+  function setFpsTarget(value) {
+    const snap = state.snap || {};
+    const autoFps = Number(snap.autoFps) || 60;
+    const current = snap.fpsTarget == null ? null : Number(snap.fpsTarget);
+    const normCurrent = current && current > 0 && current < autoFps ? current : null;
+    const next = value === '' || value == null ? null : Number(value);
+    if (next === normCurrent) return;
+    document.querySelectorAll('[data-action="set-fps"]').forEach((b) => { b.disabled = true; });
+    send({ cmd: 'set_fps_target', target: next });
+  }
+
+  function handleSetFpsReply(payload) {
+    if (payload && payload.ok && payload.bootstrap) {
+      const snap = payload.bootstrap;
+      state.outcome = null;
+      applyBootstrap(snap);
+      const autoFps = Number(snap.autoFps) || 0;
+      const picked = snap.fpsTarget == null ? null : Number(snap.fpsTarget);
+      if (picked && picked > 0 && picked < autoFps) {
+        showToast('Лимит FPS: ' + picked + ' — применится при следующем СТАРТЕ.', 'ok');
+      } else {
+        showToast('Лимит FPS: авто (' + autoFps + ' FPS).', 'ok');
+      }
+    } else {
+      document.querySelectorAll('[data-action="set-fps"]').forEach((b) => { b.disabled = false; });
+      showToast((payload && payload.error && payload.error.message) || 'Не удалось сохранить лимит FPS.', 'bad');
+    }
+  }
+
+  // --------------------------------------------------- диагностический отчёт
+  function reportContext() {
+    const o = state.outcome;
+    const snap = state.snap || {};
+    if (o && o.plan) return { plan: o.plan, backup: o.backup || null };
+    return { plan: null, backup: snap.backup || null };
+  }
+
+  function copyReport() {
+    send({ cmd: 'copy_report', context: reportContext() });
+  }
+
+  function saveReport() {
+    send({ cmd: 'save_report', context: reportContext() });
+  }
+
+  function handleReportReply(payload) {
+    if (payload && payload.ok) {
+      if (payload.action === 'copy') {
+        showToast('Отчёт скопирован в буфер обмена — вставь его в issue на GitHub. Имя пользователя в путях скрыто.', 'ok');
+      } else {
+        openModal({
+          key: 'report-saved',
+          size: 'sm',
+          title: 'Отчёт сохранён',
+          sub: 'Файл для прикрепления к issue на GitHub',
+          body: '<div class="report-saved">' +
+              '<div class="report-saved-icon">' + ICONS.shield + '</div>' +
+              '<div class="report-saved-text">В отчёте: версия Oxidizer, железо, разбор лога Ferrite, план изменений, заметки и бэкап. Пути к профилю пользователя заменены на <code>C:\\Users\\&lt;user&gt;</code>.</div>' +
+            '</div>' +
+            '<div class="report-path"><span class="k">Файл</span><code>' + esc(payload.path || '') + '</code></div>',
+          foot: '<button type="button" class="btn btn-ghost" data-action="copy-report">Скопировать текст</button>' +
+            '<button type="button" class="btn btn-ghost" data-action="open-reports">Открыть папку</button>' +
+            '<button type="button" class="btn btn-primary" data-action="modal-close">Готово</button>',
+        });
+      }
+      return;
+    }
+    showToast((payload && payload.error && payload.error.message) || 'Не удалось сформировать отчёт.', 'bad');
   }
 
   // ------------------------------------------------------------- действия
@@ -1081,6 +1348,13 @@
     else if (action === 'check-update') checkUpdate();
     else if (action === 'open-releases') send({ cmd: 'open_url', url: RELEASES_URL });
     else if (action === 'open-update') send({ cmd: 'open_url', url: state.updateUrl || RELEASES_URL });
+    else if (action === 'set-fps') setFpsTarget(el.getAttribute('data-fps') || '');
+    else if (action === 'open-backup-history' || action === 'back-to-backups') openBackupHistory();
+    else if (action === 'restore-backup') openRestoreConfirm(el.getAttribute('data-id') || '');
+    else if (action === 'restore-backup-confirm') doRestoreBackup(el.getAttribute('data-id') || '');
+    else if (action === 'copy-report') copyReport();
+    else if (action === 'save-report') saveReport();
+    else if (action === 'open-reports') send({ cmd: 'open_reports' });
   });
 
   document.addEventListener('submit', (e) => {

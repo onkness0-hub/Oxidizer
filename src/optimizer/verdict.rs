@@ -1,5 +1,6 @@
 //! Человекочитаемые вердикты и заметки к плану: что применено и почему.
 
+use super::tiers::{auto_target_fps, render_resolution, resolution_tier_cap};
 use super::{Note, PlanInput, Verdict};
 use crate::sysinfo::days_from_civil;
 // ---------------------------------------------------------------------------
@@ -163,6 +164,43 @@ pub(super) fn build_notes(input: &PlanInput, tier: u8, vram_saver: bool) -> Vec<
             kind: "tip".into(),
             title: "4 ГБ VRAM — узкое место New Engine".into(),
             text: "Настройки ужаты по памяти: дальность прорисовки, облака, вода и фильтрация снижены, чтобы не уходить в своп VRAM.".into(),
+        });
+    }
+
+    // 1b. Высокое разрешение рендера при скромной VRAM.
+    let vram_mb = gpu.map(|g| g.vram_mb).unwrap_or(0);
+    if tier > 0
+        && let Some((w, h)) = render_resolution(hw, log)
+        && resolution_tier_cap((w, h), vram_mb).is_some()
+    {
+        let from_log = log.render_width.is_some() && log.render_height.is_some();
+        notes.push(Note {
+            kind: "tip".into(),
+            title: "Высокое разрешение рендера".into(),
+            text: format!(
+                "Рендер идёт в {w}×{h}{} — при {} ГБ VRAM каждый кадр тяжелее, поэтому уровень профиля ограничен лёгким. Если снизить разрешение в настройках Rust, можно вернуться к более высокому профилю и нажать СТАРТ заново.",
+                if from_log {
+                    " (по логу Ferrite)"
+                } else {
+                    " (разрешение основного дисплея)"
+                },
+                format_vram(vram_mb)
+            ),
+        });
+    }
+
+    // 1c. Пользователь сам снизил лимит FPS.
+    let auto_fps = auto_target_fps(tier, hw);
+    if let Some(t) = input.fps_target
+        && t > 0
+        && t < auto_fps
+    {
+        notes.push(Note {
+            kind: "ok".into(),
+            title: "Лимит FPS снижен вручную".into(),
+            text: format!(
+                "Выбран лимит {t} FPS вместо автоматических {auto_fps}: кадры выше этого предела не рисуются — меньше нагрузка на GPU и нагрев. Вернуть «Авто» можно на стартовом экране."
+            ),
         });
     }
 

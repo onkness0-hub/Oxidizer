@@ -255,10 +255,54 @@ pub fn compute_tier(hw: &Hardware, log: &LogInsights) -> (u8, bool) {
             tier = tier.min(2);
         }
     }
-    tier = tier.clamp(0, 4);
+    // Высокое разрешение рендера при скромной VRAM: кадр становится тяжелее,
+    // поэтому потолок уровня ниже. Пониженное разрешение уровень не повышает.
     let vram_mb = gpu.map(|g| g.vram_mb).unwrap_or(0);
+    if let Some(res) = render_resolution(hw, log)
+        && let Some(cap) = resolution_tier_cap(res, vram_mb)
+    {
+        tier = tier.min(cap as i32);
+    }
+    tier = tier.clamp(0, 4);
     let vram_saver = (vram_mb > 0 && vram_mb <= 4600) || log.vram_over_budget_messages > 0;
     (tier as u8, vram_saver)
+}
+
+/// Разрешение, в котором реально рендерит движок: из свежего лога Ferrite,
+/// иначе — разрешение основного дисплея.
+pub(super) fn render_resolution(hw: &Hardware, log: &LogInsights) -> Option<(u32, u32)> {
+    if let (Some(w), Some(h)) = (log.render_width, log.render_height)
+        && w > 0
+        && h > 0
+    {
+        return Some((w, h));
+    }
+    let d = hw
+        .displays
+        .iter()
+        .find(|d| d.primary)
+        .or_else(|| hw.displays.first())?;
+    if d.width > 0 && d.height > 0 {
+        Some((d.width, d.height))
+    } else {
+        None
+    }
+}
+
+/// Потолок уровня из-за разрешения рендера и объёма VRAM.
+/// 4K (≥ 3840×2160) при VRAM ≤ 6,5 ГБ и 1440p+ (≥ 2560×1440) при VRAM ≤ 4,6 ГБ — не выше уровня 1.
+pub(super) fn resolution_tier_cap(res: (u32, u32), vram_mb: u64) -> Option<u8> {
+    if vram_mb == 0 {
+        return None;
+    }
+    let (w, h) = res;
+    if w >= 3840 && h >= 2160 && vram_mb <= 6500 {
+        return Some(1);
+    }
+    if w >= 2560 && h >= 1440 && vram_mb <= 4600 {
+        return Some(1);
+    }
+    None
 }
 
 /// Частота обновления основного монитора в герцах, если её удалось определить.
@@ -271,12 +315,22 @@ fn display_refresh(hw: &Hardware) -> Option<u32> {
     if d.refresh > 0 { Some(d.refresh) } else { None }
 }
 
-/// Целевой лимит FPS: меньшее из герцовки монитора и потолка уровня (не ниже 30).
-pub(super) fn target_fps_for(tier: u8, hw: &Hardware) -> u32 {
+/// Автоматический лимит FPS: меньшее из герцовки монитора и потолка уровня (не ниже 30).
+pub(super) fn auto_target_fps(tier: u8, hw: &Hardware) -> u32 {
     let caps = [60u32, 75, 100, 120, 144];
     let cap = caps[(tier as usize).min(caps.len() - 1)];
     match display_refresh(hw) {
         Some(hz) => hz.min(cap).max(30),
         None => cap,
+    }
+}
+
+/// Итоговый лимит FPS: автоматический, но пользователь может выбрать значение ниже.
+/// Выбранный лимит выше автоматического игнорируется — оптимизатор только снижает нагрузку.
+pub(super) fn target_fps_for(tier: u8, hw: &Hardware, user_target: Option<u32>) -> u32 {
+    let auto = auto_target_fps(tier, hw);
+    match user_target {
+        Some(t) if t > 0 => auto.min(t).max(30),
+        _ => auto,
     }
 }

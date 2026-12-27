@@ -12,6 +12,7 @@
 
 mod config;
 mod optimizer;
+mod report;
 mod shell;
 mod steam;
 mod sysinfo;
@@ -58,6 +59,12 @@ struct Snapshot {
     backup: Option<BackupInfo>,
     manual_rust_path: Option<String>,
     backups_dir: String,
+    /// Пользовательский лимит FPS (`None` — авто).
+    fps_target: Option<u32>,
+    /// Автоматический лимит FPS для этого железа и лога (для варианта «Авто» в UI).
+    auto_fps: u32,
+    /// Все сохранённые бэкапы, от новых к старым.
+    backups: Vec<BackupInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,6 +78,17 @@ struct StartOutcome {
     log: LogInsights,
     backup: Option<BackupInfo>,
     plan: TuningPlan,
+    backups: Vec<BackupInfo>,
+}
+
+/// Контекст с экрана результата, который UI присылает для диагностического отчёта.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReportContext {
+    #[serde(default)]
+    plan: Option<TuningPlan>,
+    #[serde(default)]
+    backup: Option<BackupInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -107,9 +125,29 @@ enum Cmd {
     Close,
     OpenBackups,
     OpenGameFolder,
-    OpenUrl { url: String },
+    OpenUrl {
+        url: String,
+    },
     CheckUpdate,
-    SetPath { path: String },
+    SetPath {
+        path: String,
+    },
+    SetFpsTarget {
+        target: Option<u32>,
+    },
+    ListBackups,
+    RestoreBackup {
+        id: String,
+    },
+    CopyReport {
+        #[serde(default)]
+        context: Option<ReportContext>,
+    },
+    SaveReport {
+        #[serde(default)]
+        context: Option<ReportContext>,
+    },
+    OpenReports,
 }
 
 enum UserEvent {
@@ -152,6 +190,9 @@ fn build_snapshot(app_data: &Path) -> Snapshot {
         .as_deref()
         .and_then(|id| config::read_backup_info(app_data, id));
 
+    let auto_fps = optimizer::auto_fps_target(&hardware, &log);
+    let backups = config::list_backups(app_data);
+
     Snapshot {
         version: VERSION.to_string(),
         rust,
@@ -160,6 +201,9 @@ fn build_snapshot(app_data: &Path) -> Snapshot {
         backup,
         manual_rust_path: state.manual_rust_path,
         backups_dir: config::backups_dir(app_data).to_string_lossy().to_string(),
+        fps_target: state.fps_target,
+        auto_fps,
+        backups,
     }
 }
 
@@ -213,6 +257,7 @@ fn run_start(app_data: &Path) -> Result<StartOutcome, ApiError> {
         )
     })?;
     let cfg = ClientConfig::load(&config_path).map_err(|e| ApiError::new("write_failed", e))?;
+    let mut state = config::load_state(app_data);
 
     let plan = optimizer::plan(&PlanInput {
         hardware: &snap.hardware,
@@ -221,15 +266,15 @@ fn run_start(app_data: &Path) -> Result<StartOutcome, ApiError> {
         launch_options: &rust.launch_options,
         stale_options: &rust.stale_options,
         now_unix: sysinfo::now_unix(),
+        fps_target: state.fps_target,
     });
-
-    let mut state = config::load_state(app_data);
 
     if plan.changes.is_empty() {
         let backup = state
             .last_backup_id
             .as_deref()
             .and_then(|id| config::read_backup_info(app_data, id));
+        let backups = config::list_backups(app_data);
         return Ok(StartOutcome {
             status: "already_optimal".to_string(),
             applied_at: sysinfo::now_unix(),
@@ -238,6 +283,7 @@ fn run_start(app_data: &Path) -> Result<StartOutcome, ApiError> {
             log: snap.log,
             backup,
             plan,
+            backups,
         });
     }
 
@@ -286,6 +332,7 @@ fn run_start(app_data: &Path) -> Result<StartOutcome, ApiError> {
 
     state.last_backup_id = Some(backup.id.clone());
     config::save_state(app_data, &state);
+    let backups = config::list_backups(app_data);
 
     Ok(StartOutcome {
         status: "applied".to_string(),
@@ -295,6 +342,7 @@ fn run_start(app_data: &Path) -> Result<StartOutcome, ApiError> {
         log: snap.log,
         backup: Some(backup),
         plan,
+        backups,
     })
 }
 
@@ -364,6 +412,116 @@ fn run_set_path(app_data: &Path, path: &str) -> Result<Snapshot, ApiError> {
     Ok(snap)
 }
 
+// ---------------------------------------------------------------------------
+// Лимит FPS, история бэкапов, диагностический отчёт
+// ---------------------------------------------------------------------------
+
+const FPS_TARGET_MIN: u32 = 30;
+const FPS_TARGET_MAX: u32 = 360;
+
+fn run_set_fps_target(app_data: &Path, target: Option<u32>) -> Result<Snapshot, ApiError> {
+    if let Some(t) = target
+        && !(FPS_TARGET_MIN..=FPS_TARGET_MAX).contains(&t)
+    {
+        return Err(ApiError::new(
+            "bad_fps",
+            format!("Лимит FPS должен быть от {FPS_TARGET_MIN} до {FPS_TARGET_MAX} или «Авто»."),
+        ));
+    }
+    let mut state = config::load_state(app_data);
+    state.fps_target = target;
+    config::save_state(app_data, &state);
+    Ok(build_snapshot(app_data))
+}
+
+/// Восстанавливает `client.cfg` из любого бэкапа по id (не только активного).
+/// Требует закрытой игры; после восстановления активный бэкап для отката сбрасывается.
+fn run_restore_backup(app_data: &Path, id: &str) -> Result<Value, ApiError> {
+    let snap = build_snapshot(app_data);
+    if !snap.rust.found {
+        return Err(ApiError::new("not_found", "Rust не найдена."));
+    }
+    if snap.rust.game_running {
+        return Err(ApiError::new(
+            "game_running",
+            "Rust запущена. Закрой игру, чтобы восстановить бэкап: иначе она перезапишет client.cfg при выходе.",
+        ));
+    }
+    let Some(info) = config::read_backup_info(app_data, id) else {
+        return Err(ApiError::new(
+            "no_backup",
+            "Бэкап не найден — возможно, он уже удалён или список устарел.",
+        ));
+    };
+    let config_path = PathBuf::from(&snap.rust.config_path);
+    if config_path.parent().map(|p| !p.is_dir()).unwrap_or(true) {
+        return Err(ApiError::new(
+            "rollback_failed",
+            format!("Папка cfg не найдена: {}", config_path.display()),
+        ));
+    }
+    config::restore_backup(app_data, &info.id, &config_path)
+        .map_err(|e| ApiError::new("rollback_failed", e))?;
+    let mut state = config::load_state(app_data);
+    state.last_backup_id = None;
+    config::save_state(app_data, &state);
+    let fresh = build_snapshot(app_data);
+    Ok(json!({ "ok": true, "bootstrap": fresh, "restored": info.id }))
+}
+
+fn reports_dir(app_data: &Path) -> PathBuf {
+    app_data.join("reports")
+}
+
+fn build_report_text(app_data: &Path, context: Option<&ReportContext>) -> String {
+    let snap = build_snapshot(app_data);
+    let backup = context
+        .and_then(|c| c.backup.as_ref())
+        .or(snap.backup.as_ref());
+    report::build_report(&report::ReportInput {
+        version: VERSION,
+        generated_at: sysinfo::now_unix(),
+        rust: &snap.rust,
+        hardware: &snap.hardware,
+        log: &snap.log,
+        plan: context.and_then(|c| c.plan.as_ref()),
+        backup,
+        fps_target: snap.fps_target,
+    })
+}
+
+fn run_copy_report(app_data: &Path, context: Option<&ReportContext>) -> Result<usize, ApiError> {
+    let text = build_report_text(app_data, context);
+    shell::set_clipboard_text(&text).map_err(|e| ApiError::new("clipboard_failed", e))?;
+    Ok(text.chars().count())
+}
+
+fn run_save_report(app_data: &Path, context: Option<&ReportContext>) -> Result<PathBuf, ApiError> {
+    let text = build_report_text(app_data, context);
+    let dir = reports_dir(app_data);
+    fs::create_dir_all(&dir).map_err(|e| {
+        ApiError::new(
+            "report_failed",
+            format!("Не удалось создать папку отчётов: {e}"),
+        )
+    })?;
+    let now = sysinfo::now_unix();
+    let base = report::report_file_name(now);
+    let mut path = dir.join(&base);
+    let mut n = 2;
+    while path.exists() {
+        let stem = base.trim_end_matches(".txt");
+        path = dir.join(format!("{stem}-{n}.txt"));
+        n += 1;
+        if n > 999 {
+            break;
+        }
+    }
+    fs::write(&path, text.as_bytes())
+        .map_err(|e| ApiError::new("report_failed", format!("Не удалось сохранить отчёт: {e}")))?;
+    Ok(path)
+}
+
 fn handle_worker(cmd: Cmd, app_data: PathBuf, proxy: EventLoopProxy<UserEvent>) {
     match cmd {
         Cmd::Ready | Cmd::Rescan => {
@@ -425,6 +583,63 @@ fn handle_worker(cmd: Cmd, app_data: PathBuf, proxy: EventLoopProxy<UserEvent>) 
                     &json!({ "ok": false, "error": ApiError::new("open_failed", e) }),
                 ),
             }
+        }
+        Cmd::SetFpsTarget { target } => match run_set_fps_target(&app_data, target) {
+            Ok(snap) => reply(
+                &proxy,
+                "set_fps_target",
+                &json!({ "ok": true, "bootstrap": snap }),
+            ),
+            Err(err) => reply(
+                &proxy,
+                "set_fps_target",
+                &json!({ "ok": false, "error": err }),
+            ),
+        },
+        Cmd::ListBackups => {
+            let backups = config::list_backups(&app_data);
+            reply(
+                &proxy,
+                "backups",
+                &json!({ "ok": true, "backups": backups }),
+            );
+        }
+        Cmd::RestoreBackup { id } => match run_restore_backup(&app_data, &id) {
+            Ok(v) => reply(&proxy, "restore_backup", &v),
+            Err(err) => reply(
+                &proxy,
+                "restore_backup",
+                &json!({ "ok": false, "error": err }),
+            ),
+        },
+        Cmd::CopyReport { context } => match run_copy_report(&app_data, context.as_ref()) {
+            Ok(chars) => reply(
+                &proxy,
+                "report",
+                &json!({ "ok": true, "action": "copy", "chars": chars }),
+            ),
+            Err(err) => reply(
+                &proxy,
+                "report",
+                &json!({ "ok": false, "action": "copy", "error": err }),
+            ),
+        },
+        Cmd::SaveReport { context } => match run_save_report(&app_data, context.as_ref()) {
+            Ok(path) => reply(
+                &proxy,
+                "report",
+                &json!({ "ok": true, "action": "save", "path": path.to_string_lossy() }),
+            ),
+            Err(err) => reply(
+                &proxy,
+                "report",
+                &json!({ "ok": false, "action": "save", "error": err }),
+            ),
+        },
+        Cmd::OpenReports => {
+            let dir = reports_dir(&app_data);
+            let _ = fs::create_dir_all(&dir);
+            let _ = shell::open_folder(&dir);
         }
         Cmd::CheckUpdate => match update::check_latest() {
             Ok(info) => reply(&proxy, "update", &json!({ "ok": true, "update": info })),

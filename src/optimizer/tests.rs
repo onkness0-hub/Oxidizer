@@ -138,6 +138,7 @@ fn rtx3050_plan_lowers_heavy_settings_and_never_raises_load() {
         launch_options: "+gc.buffer 2048 -high",
         stale_options: &["-high".to_string()],
         now_unix: test_now(),
+        fps_target: None,
     };
     let p = plan(&input);
     assert_eq!(p.tier.index, 2);
@@ -222,6 +223,7 @@ fn already_low_settings_are_respected() {
         launch_options: "",
         stale_options: &[],
         now_unix: test_now(),
+        fps_target: None,
     };
     let p = plan(&input);
     assert_eq!(p.tier.index, 4);
@@ -263,6 +265,7 @@ fn integrated_gpu_gets_honest_bad_verdict() {
         launch_options: "",
         stale_options: &[],
         now_unix: test_now(),
+        fps_target: None,
     };
     let p = plan(&input);
     assert_eq!(p.tier.index, 0);
@@ -295,7 +298,223 @@ fn stale_driver_produces_warning() {
         launch_options: "",
         stale_options: &[],
         now_unix: days_from_civil(2027, 1, 1) * 86_400,
+        fps_target: None,
     };
     let p = plan(&input);
     assert!(p.notes.iter().any(|n| n.title.contains("Драйвер")));
+}
+
+fn hw_with_display(
+    gpu_name: &str,
+    vram_mb: u64,
+    ram_mb: u64,
+    refresh: u32,
+    width: u32,
+    height: u32,
+) -> Hardware {
+    let mut hw = hw_with(gpu_name, vram_mb, ram_mb, refresh);
+    hw.displays[0].width = width;
+    hw.displays[0].height = height;
+    hw
+}
+
+#[test]
+fn render_resolution_caps_tier_with_small_vram() {
+    let log = LogInsights::default();
+
+    // RTX 3060 Laptop 6 ГБ: 1080p — уровень 2, 4K — не выше 1 (VRAM ≤ 6,5 ГБ),
+    // а 3440×1440 (не 4K по высоте) остаётся на уровне 2.
+    let hw = hw_with_display(
+        "NVIDIA GeForce RTX 3060 Laptop GPU",
+        6144,
+        16000,
+        144,
+        1920,
+        1080,
+    );
+    assert_eq!(compute_tier(&hw, &log).0, 2);
+    let hw_4k = hw_with_display(
+        "NVIDIA GeForce RTX 3060 Laptop GPU",
+        6144,
+        16000,
+        144,
+        3840,
+        2160,
+    );
+    assert_eq!(compute_tier(&hw_4k, &log).0, 1);
+    let hw_uw = hw_with_display(
+        "NVIDIA GeForce RTX 3060 Laptop GPU",
+        6144,
+        16000,
+        144,
+        3440,
+        1440,
+    );
+    assert_eq!(compute_tier(&hw_uw, &log).0, 2);
+
+    // RTX 3050 Laptop 4 ГБ: 1080p — уровень 2, 1440p и 4K — уровень 1.
+    let hw = hw_with_display(
+        "NVIDIA GeForce RTX 3050 Laptop GPU",
+        3962,
+        16000,
+        144,
+        1920,
+        1080,
+    );
+    assert_eq!(compute_tier(&hw, &log).0, 2);
+    let hw_1440 = hw_with_display(
+        "NVIDIA GeForce RTX 3050 Laptop GPU",
+        3962,
+        16000,
+        144,
+        2560,
+        1440,
+    );
+    assert_eq!(compute_tier(&hw_1440, &log).0, 1);
+    let hw_4k = hw_with_display(
+        "NVIDIA GeForce RTX 3050 Laptop GPU",
+        3962,
+        16000,
+        144,
+        3840,
+        2160,
+    );
+    assert_eq!(compute_tier(&hw_4k, &log).0, 1);
+
+    // RTX 4090 24 ГБ: 4K не режет уровень.
+    let hw = hw_with_display("NVIDIA GeForce RTX 4090", 24564, 32000, 144, 3840, 2160);
+    assert_eq!(compute_tier(&hw, &log).0, 4);
+}
+
+#[test]
+fn log_render_resolution_wins_and_low_resolution_never_raises_tier() {
+    // Дисплей 1080p, но движок рендерит в 4K — считаем по логу.
+    let hw = hw_with_display(
+        "NVIDIA GeForce RTX 3060 Laptop GPU",
+        6144,
+        16000,
+        144,
+        1920,
+        1080,
+    );
+    let log_4k = LogInsights {
+        found: true,
+        render_width: Some(3840),
+        render_height: Some(2160),
+        render_mode: Some("FullScreenWindow".into()),
+        ..LogInsights::default()
+    };
+    assert_eq!(compute_tier(&hw, &log_4k).0, 1);
+
+    // Дисплей 4K, но в логе рендер 1080p — 4K-поправка не применяется.
+    let hw_4k = hw_with_display(
+        "NVIDIA GeForce RTX 3060 Laptop GPU",
+        6144,
+        16000,
+        144,
+        3840,
+        2160,
+    );
+    let log_1080 = LogInsights {
+        found: true,
+        render_width: Some(1920),
+        render_height: Some(1080),
+        ..LogInsights::default()
+    };
+    assert_eq!(compute_tier(&hw_4k, &log_1080).0, 2);
+
+    // Низкое разрешение (720p) не поднимает уровень слабой карте.
+    let hw_low = hw_with_display("NVIDIA GeForce GTX 1650", 4096, 16000, 60, 1280, 720);
+    assert_eq!(compute_tier(&hw_low, &LogInsights::default()).0, 1);
+
+    // Высокое разрешение даёт диагностическую заметку.
+    let cfg = empty_cfg();
+    let input = PlanInput {
+        hardware: &hw_4k,
+        log: &log_4k,
+        config: &cfg,
+        launch_options: "",
+        stale_options: &[],
+        now_unix: test_now(),
+        fps_target: None,
+    };
+    let p = plan(&input);
+    assert_eq!(p.tier.index, 1);
+    assert!(
+        p.notes
+            .iter()
+            .any(|n| n.title.contains("Высокое разрешение рендера"))
+    );
+}
+
+#[test]
+fn fps_target_only_lowers_auto_limit() {
+    let hw = hw_with("NVIDIA GeForce RTX 3050 Laptop GPU", 3962, 16000, 144);
+    let log = LogInsights::default();
+    assert_eq!(tiers::auto_target_fps(2, &hw), 100);
+    assert_eq!(auto_fps_target(&hw, &log), 100);
+    assert_eq!(tiers::target_fps_for(2, &hw, None), 100);
+    assert_eq!(tiers::target_fps_for(2, &hw, Some(60)), 60);
+    assert_eq!(tiers::target_fps_for(2, &hw, Some(75)), 75);
+    assert_eq!(tiers::target_fps_for(2, &hw, Some(240)), 100);
+    assert_eq!(tiers::target_fps_for(2, &hw, Some(0)), 100);
+
+    let cfg = empty_cfg();
+    let base = PlanInput {
+        hardware: &hw,
+        log: &log,
+        config: &cfg,
+        launch_options: "",
+        stale_options: &[],
+        now_unix: test_now(),
+        fps_target: None,
+    };
+
+    // Авто — прежнее поведение.
+    let auto = plan(&base);
+    assert_eq!(auto.tier.target_fps, 100);
+    assert_eq!(auto.tier.auto_target_fps, 100);
+    assert_eq!(auto.tier.user_target_fps, None);
+
+    // Ручной лимит ниже авто — снижает цель и fps.limit.
+    let manual = plan(&PlanInput {
+        fps_target: Some(60),
+        ..base
+    });
+    assert_eq!(manual.tier.target_fps, 60);
+    assert_eq!(manual.tier.auto_target_fps, 100);
+    assert_eq!(manual.tier.user_target_fps, Some(60));
+    let fps = manual
+        .changes
+        .iter()
+        .find(|c| c.key == "fps.limit")
+        .unwrap();
+    assert_eq!(fps.to, "60");
+    assert!(
+        manual
+            .notes
+            .iter()
+            .any(|n| n.title.contains("Лимит FPS снижен вручную"))
+    );
+
+    // Ручной лимит выше авто игнорируется — нагрузка не повышается.
+    let higher = plan(&PlanInput {
+        fps_target: Some(144),
+        ..base
+    });
+    assert_eq!(higher.tier.target_fps, 100);
+    assert_eq!(higher.tier.user_target_fps, None);
+    // В пустом конфиге ключ fps.limit добавляется, но со значением авто (100), а не 144.
+    let higher_limit = higher
+        .changes
+        .iter()
+        .find(|c| c.key == "fps.limit")
+        .map(|c| c.to.as_str());
+    assert_eq!(higher_limit, Some("100"));
+    assert!(
+        !higher
+            .notes
+            .iter()
+            .any(|n| n.title.contains("Лимит FPS снижен вручную"))
+    );
 }

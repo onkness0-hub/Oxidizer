@@ -40,7 +40,12 @@ pub struct TierInfo {
     pub index: u8,
     pub name: String,
     pub tagline: String,
+    /// Итоговый лимит FPS, который записывается в `fps.limit`.
     pub target_fps: u32,
+    /// Автоматический лимит (герцовка экрана и потолок уровня) без поправки пользователя.
+    pub auto_target_fps: u32,
+    /// Лимит, выбранный пользователем вручную (если он ниже автоматического).
+    pub user_target_fps: Option<u32>,
     pub vram_saver: bool,
 }
 
@@ -95,6 +100,15 @@ pub struct PlanInput<'a> {
     pub launch_options: &'a str,
     pub stale_options: &'a [String],
     pub now_unix: i64,
+    /// Пользовательский лимит FPS (`None` — авто). Может только снизить автоматический лимит.
+    pub fps_target: Option<u32>,
+}
+
+/// Автоматический лимит FPS для этого железа и лога (без поправки пользователя).
+/// Нужен стартовому экрану, чтобы показать вариант «Авто».
+pub fn auto_fps_target(hw: &Hardware, log: &LogInsights) -> u32 {
+    let (tier, _) = compute_tier(hw, log);
+    tiers::auto_target_fps(tier, hw)
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +123,9 @@ pub fn plan(input: &PlanInput) -> TuningPlan {
     let log = input.log;
     let cfg = input.config;
     let (tier, vram_saver) = compute_tier(hw, log);
-    let target_fps = target_fps_for(tier, hw);
+    let auto_target_fps = tiers::auto_target_fps(tier, hw);
+    let target_fps = target_fps_for(tier, hw, input.fps_target);
+    let user_target_fps = input.fps_target.filter(|t| *t > 0 && *t < auto_target_fps);
     let (tier_name, tier_tagline) = tier_meta(tier);
     let gpu = hw
         .gpus
@@ -167,6 +183,8 @@ pub fn plan(input: &PlanInput) -> TuningPlan {
             name: tier_name.to_string(),
             tagline: tier_tagline.to_string(),
             target_fps,
+            auto_target_fps,
+            user_target_fps,
             vram_saver,
         },
         verdict,

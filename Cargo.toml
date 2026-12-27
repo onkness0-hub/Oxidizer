@@ -1,6 +1,6 @@
 [package]
 name = "oxidizer"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 authors = ["Oxidizer contributors"]
 description = "Oxidizer — automatic settings optimizer for Rust (New Engine / Ferrite): scans your PC and tunes client.cfg for your hardware"
@@ -24,7 +24,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Networking_WinHttp",
+    "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Memory",
     "Win32_System_Power",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
