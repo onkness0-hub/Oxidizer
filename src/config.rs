@@ -28,7 +28,11 @@ pub struct ClientConfig {
 
 impl ClientConfig {
     pub fn parse(text: &str) -> Self {
-        let line_ending = if text.contains("\r\n") { "\r\n".to_string() } else { "\n".to_string() };
+        let line_ending = if text.contains("\r\n") {
+            "\r\n".to_string()
+        } else {
+            "\n".to_string()
+        };
         let trailing_newline = text.ends_with('\n');
         let mut entries = Vec::new();
         for raw_line in text.split('\n') {
@@ -46,7 +50,8 @@ impl ClientConfig {
             let mut parts = trimmed.splitn(2, char::is_whitespace);
             let key = parts.next().unwrap_or("").to_string();
             let rest = parts.next().unwrap_or("").trim();
-            let (value, quote) = if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
+            let (value, quote) = if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"')
+            {
                 (rest[1..rest.len() - 1].to_string(), true)
             } else {
                 (rest.to_string(), false)
@@ -66,7 +71,8 @@ impl ClientConfig {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let bytes = fs::read(path).map_err(|e| format!("Не удалось прочитать {}: {e}", path.display()))?;
+        let bytes =
+            fs::read(path).map_err(|e| format!("Не удалось прочитать {}: {e}", path.display()))?;
         let text = String::from_utf8_lossy(&bytes);
         Ok(ClientConfig::parse(&text))
     }
@@ -74,7 +80,12 @@ impl ClientConfig {
     pub fn get(&self, key: &str) -> Option<&str> {
         self.entries
             .iter()
-            .find(|e| e.key.as_deref().map(|k| k.eq_ignore_ascii_case(key)).unwrap_or(false))
+            .find(|e| {
+                e.key
+                    .as_deref()
+                    .map(|k| k.eq_ignore_ascii_case(key))
+                    .unwrap_or(false)
+            })
             .map(|e| e.value.as_str())
     }
 
@@ -85,11 +96,12 @@ impl ClientConfig {
 
     /// Устанавливает значение ключа. Если ключа не было — добавляет в конец (в кавычках).
     pub fn set(&mut self, key: &str, value: &str) {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.key.as_deref().map(|k| k.eq_ignore_ascii_case(key)).unwrap_or(false))
-        {
+        if let Some(entry) = self.entries.iter_mut().find(|e| {
+            e.key
+                .as_deref()
+                .map(|k| k.eq_ignore_ascii_case(key))
+                .unwrap_or(false)
+        }) {
             entry.value = value.to_string();
             entry.raw = None;
             // Если значение с пробелами — гарантируем кавычки.
@@ -99,7 +111,12 @@ impl ClientConfig {
             return;
         }
         // Вставляем перед последней пустой строкой (хвостовой перевод строки).
-        while self.entries.last().map(|e| e.raw.as_deref() == Some("")).unwrap_or(false) {
+        while self
+            .entries
+            .last()
+            .map(|e| e.raw.as_deref() == Some(""))
+            .unwrap_or(false)
+        {
             self.entries.pop();
         }
         self.entries.push(Entry {
@@ -149,7 +166,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "client.cfg".to_string());
     let tmp = parent.join(format!(".{file_name}.oxidizer-tmp-{}", std::process::id()));
-    fs::write(&tmp, bytes).map_err(|e| format!("Не удалось записать временный файл {}: {e}", tmp.display()))?;
+    fs::write(&tmp, bytes)
+        .map_err(|e| format!("Не удалось записать временный файл {}: {e}", tmp.display()))?;
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(format!("Не удалось заменить {}: {e}", path.display()));
@@ -201,7 +219,8 @@ pub fn create_backup(
     let id = id_num.to_string();
     let dir = root.join(&id);
     fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку бэкапа: {e}"))?;
-    fs::write(dir.join("client.cfg"), original_bytes).map_err(|e| format!("Не удалось сохранить бэкап: {e}"))?;
+    fs::write(dir.join("client.cfg"), original_bytes)
+        .map_err(|e| format!("Не удалось сохранить бэкап: {e}"))?;
     let info = BackupInfo {
         id: id.clone(),
         created_at: (id_num / 1000) as i64,
@@ -211,7 +230,8 @@ pub fn create_backup(
         gpu: gpu.to_string(),
     };
     let meta = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
-    fs::write(dir.join("meta.json"), meta).map_err(|e| format!("Не удалось сохранить описание бэкапа: {e}"))?;
+    fs::write(dir.join("meta.json"), meta)
+        .map_err(|e| format!("Не удалось сохранить описание бэкапа: {e}"))?;
     prune_backups(&root, 12);
     Ok(info)
 }
@@ -225,10 +245,14 @@ fn prune_backups(root: &Path, keep: usize) {
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
             let n: u128 = name.parse().ok()?;
-            if e.path().is_dir() { Some((n, e.path())) } else { None }
+            if e.path().is_dir() {
+                Some((n, e.path()))
+            } else {
+                None
+            }
         })
         .collect();
-    ids.sort_by(|a, b| b.0.cmp(&a.0));
+    ids.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, path) in ids.into_iter().skip(keep) {
         let _ = fs::remove_dir_all(path);
     }
@@ -335,7 +359,8 @@ mod tests {
         let cfg_path = tmp.join("client.cfg");
         fs::create_dir_all(&tmp).unwrap();
         fs::write(&cfg_path, b"a \"1\"\n").unwrap();
-        let info = create_backup(&tmp.join("data"), &cfg_path, b"a \"1\"\n", 1, "Тест", "GPU").unwrap();
+        let info =
+            create_backup(&tmp.join("data"), &cfg_path, b"a \"1\"\n", 1, "Тест", "GPU").unwrap();
         fs::write(&cfg_path, b"a \"2\"\n").unwrap();
         restore_backup(&tmp.join("data"), &info.id, &cfg_path).unwrap();
         assert_eq!(fs::read_to_string(&cfg_path).unwrap(), "a \"1\"\n");

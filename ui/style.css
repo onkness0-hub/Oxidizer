@@ -474,6 +474,24 @@ a { color: var(--amber-bright); }
 .confirm-text { margin: 0; font-size: 14px; color: var(--text-dim); line-height: 1.55; }
 .confirm-meta { margin-top: 12px; padding: 10px 12px; border-radius: 11px; background: rgba(0, 0, 0, 0.22); border: 1px solid var(--border-soft); font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 
+/* ---------- Проверка обновлений ---------- */
+.link-inline { border: 0; background: none; padding: 0; color: var(--amber-bright); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.link-inline:hover { color: #ffd08a; }
+.update-state { display: flex; align-items: center; gap: 10px; padding: 6px 0 4px; color: var(--text-dim); font-size: 13.5px; }
+.spinner { width: 16px; height: 16px; flex: 0 0 16px; border-radius: 50%; border: 2px solid rgba(255, 179, 71, 0.25); border-top-color: var(--amber-bright); animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.update-box { display: flex; gap: 12px; align-items: flex-start; padding: 12px 13px; border-radius: 13px; border: 1px solid var(--border-soft); background: rgba(255, 255, 255, 0.035); }
+.update-box.ok { border-color: rgba(74, 222, 128, 0.3); background: var(--ok-soft); }
+.update-box.bad { border-color: rgba(248, 113, 113, 0.3); background: var(--bad-soft); }
+.update-icon { width: 28px; height: 28px; flex: 0 0 28px; border-radius: 9px; display: grid; place-items: center; font-weight: 800; font-size: 14px; background: rgba(0, 0, 0, 0.28); color: var(--amber-bright); }
+.update-box.ok .update-icon { color: var(--ok); }
+.update-box.bad .update-icon { color: var(--bad); }
+.update-version { font-weight: 800; color: #fff; font-size: 14px; margin-bottom: 2px; }
+.update-text { font-size: 12.5px; color: var(--text-dim); line-height: 1.5; }
+.update-notes { margin-top: 12px; padding: 11px 13px; border-radius: 12px; background: rgba(0, 0, 0, 0.22); border: 1px solid var(--border-soft); font-size: 12.5px; line-height: 1.5; color: var(--text-dim); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow-y: auto; }
+.update-meta { margin-top: 10px; font-size: 11.5px; color: var(--muted); }
+.update-hint { margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+
 /* ---------- Тост ---------- */
 .toast {
   position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%);

@@ -8,18 +8,13 @@ use serde::{Deserialize, Serialize};
 
 pub const RUST_APP_ID: &str = "252490";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EngineVariant {
     NewEngine,
     Legacy,
+    #[default]
     Unknown,
-}
-
-impl Default for EngineVariant {
-    fn default() -> Self {
-        EngineVariant::Unknown
-    }
 }
 
 /// Всё, что Oxidizer знает об установленной Rust и Steam.
@@ -242,14 +237,17 @@ pub fn steam_root_from_registry() -> Option<PathBuf> {
     let candidates = [
         (HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath"),
         (HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamExe"),
-        (HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath"),
+        (
+            HKEY_LOCAL_MACHINE,
+            "SOFTWARE\\WOW6432Node\\Valve\\Steam",
+            "InstallPath",
+        ),
         (HKEY_LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath"),
     ];
     for (root, path, value) in candidates {
         if let Some(raw) = registry_str(root, path, value) {
             let mut p = PathBuf::from(raw.replace('/', "\\"));
-            if p
-                .file_name()
+            if p.file_name()
                 .map(|n| n.to_string_lossy().to_ascii_lowercase().ends_with(".exe"))
                 .unwrap_or(false)
             {
@@ -267,22 +265,22 @@ pub fn steam_root_from_registry() -> Option<PathBuf> {
 fn steam_libraries(steam_dir: &Path) -> Vec<PathBuf> {
     let mut libs: Vec<PathBuf> = vec![steam_dir.to_path_buf()];
     let vdf_path = steam_dir.join("steamapps").join("libraryfolders.vdf");
-    if let Some(vdf) = read_vdf(&vdf_path) {
-        if let Some(folders) = vdf.get("libraryfolders") {
-            for (key, value) in folders.entries() {
-                // Новый формат: "0" { "path" "D:\\SteamLibrary" ... }
-                if let Some(p) = value.get("path").and_then(|v| v.as_str()) {
+    if let Some(vdf) = read_vdf(&vdf_path)
+        && let Some(folders) = vdf.get("libraryfolders")
+    {
+        for (key, value) in folders.entries() {
+            // Новый формат: "0" { "path" "D:\\SteamLibrary" ... }
+            if let Some(p) = value.get("path").and_then(|v| v.as_str()) {
+                let pb = PathBuf::from(p.replace("\\\\", "\\"));
+                if pb.is_dir() {
+                    libs.push(pb);
+                }
+            } else if let Some(p) = value.as_str() {
+                // Старый формат: "1" "D:\\SteamLibrary"
+                if key.chars().all(|c| c.is_ascii_digit()) {
                     let pb = PathBuf::from(p.replace("\\\\", "\\"));
                     if pb.is_dir() {
                         libs.push(pb);
-                    }
-                } else if let Some(p) = value.as_str() {
-                    // Старый формат: "1" "D:\\SteamLibrary"
-                    if key.chars().all(|c| c.is_ascii_digit()) {
-                        let pb = PathBuf::from(p.replace("\\\\", "\\"));
-                        if pb.is_dir() {
-                            libs.push(pb);
-                        }
                     }
                 }
             }
@@ -316,7 +314,10 @@ fn read_manifest(path: &Path) -> Option<Manifest> {
     Some(Manifest {
         installdir,
         name: state.get("name").and_then(|v| v.as_str()).map(String::from),
-        build_id: state.get("buildid").and_then(|v| v.as_str()).map(String::from),
+        build_id: state
+            .get("buildid")
+            .and_then(|v| v.as_str())
+            .map(String::from),
         last_updated: state
             .get("LastUpdated")
             .and_then(|v| v.as_str())
@@ -336,11 +337,9 @@ pub fn detect_variant(rust_dir: &Path) -> EngineVariant {
     if new_marker {
         return EngineVariant::NewEngine;
     }
-    let legacy_marker = rust_dir.join("RustClient_Data").is_dir() || rust_dir.join("Rust_Data").is_dir();
-    let has_ferrite_logs = rust_dir
-        .join("local")
-        .join("logs")
-        .is_dir();
+    let legacy_marker =
+        rust_dir.join("RustClient_Data").is_dir() || rust_dir.join("Rust_Data").is_dir();
+    let has_ferrite_logs = rust_dir.join("local").join("logs").is_dir();
     if has_ferrite_logs && rust_dir.join("RustClient.exe").exists() {
         return EngineVariant::NewEngine;
     }
@@ -372,7 +371,10 @@ pub fn find_rust(manual: Option<&str>, not_found_commands: &[String]) -> RustInf
             let looks_like_rust = p.join("RustClient.exe").exists()
                 || p.join("Rust.exe").exists()
                 || p.join("cfg").join("client.cfg").exists()
-                || p.join("data").join("streaming").join("default_graphics.cfg").exists();
+                || p.join("data")
+                    .join("streaming")
+                    .join("default_graphics.cfg")
+                    .exists();
             let steam_from_rust = |dir: &Path| {
                 dir.parent()
                     .and_then(|common| common.parent())
@@ -385,12 +387,19 @@ pub fn find_rust(manual: Option<&str>, not_found_commands: &[String]) -> RustInf
             } else {
                 // Может быть указан steamapps\common (внутри лежит Rust) или steamapps.
                 let common_candidate = p.join("Rust");
-                if p.file_name().map(|n| n.eq_ignore_ascii_case("common")).unwrap_or(false)
+                if p.file_name()
+                    .map(|n| n.eq_ignore_ascii_case("common"))
+                    .unwrap_or(false)
                     && common_candidate.is_dir()
                 {
-                    let steam_dir = p.parent().and_then(|apps| apps.parent()).map(Path::to_path_buf);
+                    let steam_dir = p
+                        .parent()
+                        .and_then(|apps| apps.parent())
+                        .map(Path::to_path_buf);
                     tried.push((0, common_candidate, steam_dir, None));
-                } else if let Some(man) = read_manifest(&p.join(format!("appmanifest_{RUST_APP_ID}.acf"))) {
+                } else if let Some(man) =
+                    read_manifest(&p.join(format!("appmanifest_{RUST_APP_ID}.acf")))
+                {
                     // Указана папка steamapps.
                     let apps = p.clone();
                     let rust = apps.join("common").join(&man.installdir);
@@ -402,16 +411,20 @@ pub fn find_rust(manual: Option<&str>, not_found_commands: &[String]) -> RustInf
                     // Указан корень библиотеки Steam.
                     let lib = p;
                     let manifest = read_manifest(
-                        &lib.join("steamapps").join(format!("appmanifest_{RUST_APP_ID}.acf")),
+                        &lib.join("steamapps")
+                            .join(format!("appmanifest_{RUST_APP_ID}.acf")),
                     );
                     let rust = match &manifest {
-                        Some(man) => Some(lib.join("steamapps").join("common").join(&man.installdir)),
+                        Some(man) => {
+                            Some(lib.join("steamapps").join("common").join(&man.installdir))
+                        }
                         None => Some(lib.join("steamapps").join("common").join("Rust")),
                     };
-                    if let Some(rust) = rust {
-                        if rust.is_dir() && (manifest.is_some() || rust.join("RustClient.exe").exists()) {
-                            tried.push((0, rust, Some(lib), manifest));
-                        }
+                    if let Some(rust) = rust
+                        && rust.is_dir()
+                        && (manifest.is_some() || rust.join("RustClient.exe").exists())
+                    {
+                        tried.push((0, rust, Some(lib), manifest));
                     }
                 }
             }
@@ -421,7 +434,9 @@ pub fn find_rust(manual: Option<&str>, not_found_commands: &[String]) -> RustInf
     // 2. Steam из реестра и его библиотеки.
     if let Some(steam_dir) = steam_root_from_registry() {
         for lib in steam_libraries(&steam_dir) {
-            let manifest_path = lib.join("steamapps").join(format!("appmanifest_{RUST_APP_ID}.acf"));
+            let manifest_path = lib
+                .join("steamapps")
+                .join(format!("appmanifest_{RUST_APP_ID}.acf"));
             if let Some(man) = read_manifest(&manifest_path) {
                 let rust = lib.join("steamapps").join("common").join(&man.installdir);
                 if rust.is_dir() {
@@ -453,13 +468,17 @@ pub fn find_rust(manual: Option<&str>, not_found_commands: &[String]) -> RustInf
         }
         let direct = steam_dir.join("steamapps").join("common").join("Rust");
         for lib in steam_libraries(&steam_dir) {
-            let manifest_path = lib.join("steamapps").join(format!("appmanifest_{RUST_APP_ID}.acf"));
+            let manifest_path = lib
+                .join("steamapps")
+                .join(format!("appmanifest_{RUST_APP_ID}.acf"));
             let man = read_manifest(&manifest_path);
             let rust = match &man {
                 Some(m) => lib.join("steamapps").join("common").join(&m.installdir),
                 None => lib.join("steamapps").join("common").join("Rust"),
             };
-            if rust.is_dir() && (man.is_some() || rust == direct || rust.join("RustClient.exe").exists()) {
+            if rust.is_dir()
+                && (man.is_some() || rust == direct || rust.join("RustClient.exe").exists())
+            {
                 tried.push((2, rust, Some(steam_dir.clone()), man));
             }
         }
@@ -486,7 +505,7 @@ pub fn find_rust(manual: Option<&str>, not_found_commands: &[String]) -> RustInf
     let variant = detect_variant(&rust_dir);
     let launch_options = steam_dir
         .as_deref()
-        .map(|s| read_launch_options(s))
+        .map(read_launch_options)
         .unwrap_or_default();
     let stale_options = stale_launch_options(&launch_options, not_found_commands);
     let engine_label = match variant {
@@ -598,30 +617,6 @@ pub fn launch_game() -> Result<(), String> {
     }
 }
 
-/// Открывает папку в проводнике.
-pub fn open_folder(path: &Path) -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use std::process::Command;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if !path.exists() {
-            return Err("Папка не существует".to_string());
-        }
-        Command::new("explorer.exe")
-            .arg(path)
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("Не удалось открыть проводник: {e}"))
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = path;
-        Err("Проводник доступен только в Windows".to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -643,7 +638,9 @@ mod tests {
         let state = vdf.get("AppState").unwrap();
         assert_eq!(state.get("appid").and_then(|v| v.as_str()), Some("252490"));
         assert_eq!(
-            state.path(&["UserConfig", "BetaKey"]).and_then(|v| v.as_str()),
+            state
+                .path(&["UserConfig", "BetaKey"])
+                .and_then(|v| v.as_str()),
             Some("new-engine")
         );
     }
@@ -653,7 +650,8 @@ mod tests {
         let text = "// header\n\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\Steam\"\n\t}\n}\n";
         let vdf = parse_vdf(text);
         assert_eq!(
-            vdf.path(&["libraryfolders", "0", "path"]).and_then(|v| v.as_str()),
+            vdf.path(&["libraryfolders", "0", "path"])
+                .and_then(|v| v.as_str()),
             Some("D:\\Steam")
         );
     }

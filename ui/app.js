@@ -23,6 +23,7 @@
 
   const NOTE_META = { ok: ['✓', 'ok'], warn: ['!', 'warn'], bad: ['✕', 'bad'], tip: ['i', 'tip'] };
   const TAG_LABEL = { fps: 'FPS', vram: 'VRAM', latency: 'ОТКЛИК' };
+  const RELEASES_URL = 'https://github.com/onkness0-hub/Oxidizer/releases';
 
   const state = {
     snap: null,
@@ -32,6 +33,7 @@
     block: null,
     work: { active: false, step: 0, startedAt: 0, advanceTimer: null, replyTimer: null, pending: null },
     autoStart: false,
+    updateUrl: '',
     toastTimer: null,
   };
 
@@ -254,6 +256,8 @@
       case 'rollback': handleRollbackReply(payload); break;
       case 'close_game': handleCloseGameReply(payload); break;
       case 'set_path': handleSetPathReply(payload); break;
+      case 'update': handleUpdateReply(payload); break;
+      case 'open_url': handleOpenUrlReply(payload); break;
       default: break;
     }
   };
@@ -438,7 +442,8 @@
         '</div>' +
       '</div>' +
       '<div class="cta-meta" style="margin-top:12px">Oxidizer v' + esc(s.version || '') +
-        ' · не связан с Facepunch Studios и Valve · правки только в client.cfg при закрытой игре</div>';
+        ' · не связан с Facepunch Studios и Valve · правки только в client.cfg при закрытой игре · ' +
+        '<button type="button" class="link-inline" data-action="check-update">Проверить обновления</button></div>';
   }
 
   // -------------------------------------------------------- экран результата
@@ -580,6 +585,7 @@
           '<button type="button" class="btn btn-ghost btn-sm" data-action="open-backups">Папка бэкапов</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="open-game-folder">Папка Rust</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="rescan">Пересканировать</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="check-update">Проверить обновления</button>' +
         '</div>' +
         '<span class="cta-meta" style="text-align:right">Oxidizer v' + esc((state.snap && state.snap.version) || '') + ' · правки только в client.cfg</span>' +
       '</div>';
@@ -747,6 +753,7 @@
     if (opts.foot) html += '<div class="modal-foot">' + opts.foot + '</div>';
     html += '</div>';
     root.innerHTML = html;
+    root.setAttribute('data-modal', opts.key || '');
     root.hidden = false;
   }
 
@@ -755,6 +762,7 @@
     if (!root || root.hidden) return;
     root.hidden = true;
     root.innerHTML = '';
+    root.removeAttribute('data-modal');
   }
 
   function showToast(text, kind) {
@@ -800,6 +808,10 @@
         '<p>Перед каждой записью исходный <code>client.cfg</code> сохраняется в <code>%LOCALAPPDATA%\\Oxidizer\\backups\\&lt;id&gt;\\client.cfg</code> вместе с описанием. Кнопка «Откатить» на экране результата возвращает последний бэкап на место. Хранятся 12 последних копий. Откат тоже требует закрытой игры.</p>' +
       '</div>' +
       '<div class="help-block">' +
+        '<h3>Обновления</h3>' +
+        '<p>Кнопка «Проверить обновления» отправляет один запрос к GitHub Releases API (без данных о твоём ПК) и сравнивает номер последнего релиза с установленной версией. Если вышла новая версия — Oxidizer предложит открыть страницу релиза в браузере. Фоновая проверка и автоустановка не выполняются.</p>' +
+      '</div>' +
+      '<div class="help-block">' +
         '<h3>Честные ограничения</h3>' +
         '<ul class="help-list">' +
           '<li>Подбор настроек — обоснованная эвристика по GPU, VRAM и логу движка, а не лабораторный бенчмарк. На встроенной графике и картах ниже минимума New Engine стабильный FPS не гарантируется — Oxidizer скажет об этом прямо.</li>' +
@@ -807,16 +819,99 @@
           '<li>Драйвер видеокарты и настройки Windows (режим производительности ноутбука, питание) Oxidizer не меняет — только советует в диагностике.</li>' +
         '</ul>' +
       '</div>' +
-      '<div class="help-foot"><span>Oxidizer v' + esc(ver) + ' · MIT License</span><span>Не связан с Facepunch Studios и Valve</span></div>';
+      '<div class="help-foot"><span>Oxidizer v' + esc(ver) + ' · MIT License · <button type="button" class="link-inline" data-action="open-releases">GitHub</button></span><span>Не связан с Facepunch Studios и Valve</span></div>';
   }
 
   function openHelp() {
     openModal({
+      key: 'help',
       title: 'Как работает Oxidizer',
       sub: 'Автоматическая подстройка client.cfg Rust под New Engine (Ferrite)',
       body: helpHtml(),
-      foot: '<button type="button" class="btn btn-primary" data-action="modal-close">Понятно</button>',
+      foot: '<button type="button" class="btn btn-ghost" data-action="check-update">Проверить обновления</button>' +
+        '<button type="button" class="btn btn-primary" data-action="modal-close">Понятно</button>',
     });
+  }
+
+  // ------------------------------------------------------------ обновления
+  function checkUpdate() {
+    openModal({
+      key: 'update',
+      size: 'sm',
+      title: 'Проверка обновлений',
+      sub: 'Смотрим последний релиз на GitHub',
+      body: '<div class="update-state"><span class="spinner" aria-hidden="true"></span><span>Соединяемся с GitHub…</span></div>',
+      foot: '<button type="button" class="btn btn-ghost" data-action="modal-close">Закрыть</button>',
+    });
+    send({ cmd: 'check_update' });
+  }
+
+  function updatePublishedText(iso) {
+    const t = Date.parse(iso || '');
+    return Number.isFinite(t) ? fmtDate(Math.floor(t / 1000)) : '';
+  }
+
+  function handleUpdateReply(payload) {
+    const root = $('modalRoot');
+    // Пользователь уже закрыл окно, пока шёл запрос, — не открываем его снова.
+    if (!root || root.hidden || root.getAttribute('data-modal') !== 'update') return;
+    const u = payload && payload.update;
+    const ver = (state.snap && state.snap.version) || '';
+    if (payload && payload.ok && u) {
+      if (u.hasUpdate) {
+        state.updateUrl = u.url || RELEASES_URL;
+        const published = updatePublishedText(u.publishedAt);
+        openModal({
+          key: 'update',
+          size: 'sm',
+          title: 'Доступно обновление v' + esc(u.latest),
+          sub: 'У тебя установлена v' + esc(u.current || ver) + ' · релиз на GitHub',
+          body: '<div class="update-box ok"><div class="update-icon">↑</div><div>' +
+              '<div class="update-version">Oxidizer v' + esc(u.latest) + '</div>' +
+              '<div class="update-text">Новая версия уже опубликована. Скачай свежий архив на GitHub и замени <code>Oxidizer.exe</code> — настройки и бэкапы сохранятся.</div>' +
+            '</div></div>' +
+            (u.notes ? '<div class="update-notes">' + esc(u.notes) + '</div>' : '') +
+            (published ? '<div class="update-meta">Опубликовано: ' + esc(published) + '</div>' : ''),
+          foot: '<button type="button" class="btn btn-ghost" data-action="modal-close">Позже</button>' +
+            '<button type="button" class="btn btn-primary" data-action="open-update">Скачать на GitHub</button>',
+        });
+      } else {
+        openModal({
+          key: 'update',
+          size: 'sm',
+          title: 'У тебя последняя версия',
+          sub: 'Oxidizer v' + esc(u.current || ver) + ' · GitHub',
+          body: '<div class="update-box ok"><div class="update-icon">✓</div><div>' +
+              '<div class="update-version">Обновлений нет</div>' +
+              '<div class="update-text">Установлена самая свежая версия Oxidizer' +
+                (u.latest ? ' (последний релиз — v' + esc(u.latest) + ')' : '') + '.</div>' +
+            '</div></div>',
+          foot: '<button type="button" class="btn btn-ghost" data-action="open-releases">Релизы на GitHub</button>' +
+            '<button type="button" class="btn btn-primary" data-action="modal-close">Отлично</button>',
+        });
+      }
+      return;
+    }
+    const msg = (payload && payload.error && payload.error.message) || 'Не удалось проверить обновления.';
+    openModal({
+      key: 'update',
+      size: 'sm',
+      title: 'Не удалось проверить обновления',
+      sub: 'Запрос к GitHub Releases API',
+      body: '<div class="update-box bad"><div class="update-icon">!</div><div>' +
+          '<div class="update-version">GitHub недоступен</div>' +
+          '<div class="update-text">' + esc(msg) + '</div>' +
+        '</div></div>' +
+        '<p class="update-hint">Новую версию всегда можно посмотреть вручную на странице релизов.</p>',
+      foot: '<button type="button" class="btn btn-ghost" data-action="modal-close">Закрыть</button>' +
+        '<button type="button" class="btn btn-primary" data-action="open-releases">Открыть релизы на GitHub</button>',
+    });
+  }
+
+  function handleOpenUrlReply(payload) {
+    if (payload && !payload.ok) {
+      showToast((payload.error && payload.error.message) || 'Не удалось открыть ссылку в браузере.', 'bad');
+    }
   }
 
   function openRollbackConfirm() {
@@ -983,6 +1078,9 @@
     else if (action === 'open-game-folder') send({ cmd: 'open_game_folder' });
     else if (action === 'help') openHelp();
     else if (action === 'modal-close') closeModal();
+    else if (action === 'check-update') checkUpdate();
+    else if (action === 'open-releases') send({ cmd: 'open_url', url: RELEASES_URL });
+    else if (action === 'open-update') send({ cmd: 'open_url', url: state.updateUrl || RELEASES_URL });
   });
 
   document.addEventListener('submit', (e) => {

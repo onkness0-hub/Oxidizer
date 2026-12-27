@@ -3,6 +3,8 @@
 **Автоматический оптимизатор настроек Rust (New Engine / Ferrite) под конкретное железо.**  
 Один клик — и `client.cfg` подогнан под твои GPU, VRAM, ОЗУ, процессор и экран. Без ручного выбора пресетов, инжектов и вмешательства в EAC.
 
+[![CI](https://github.com/onkness0-hub/Oxidizer/actions/workflows/ci.yml/badge.svg)](https://github.com/onkness0-hub/Oxidizer/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/onkness0-hub/Oxidizer?color=ff7a1a)](https://github.com/onkness0-hub/Oxidizer/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-orange.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-1f6feb)
 ![Rust](https://img.shields.io/badge/Rust-2024%20edition-b7410e?logo=rust&logoColor=white)
@@ -17,6 +19,7 @@
 4. **Считает профиль и правит `client.cfg`.** Только при закрытой игре: резервная копия → пересчёт 39 параметров → атомарная запись с сохранением форматирования и переводов строк.
 5. **Показывает, что изменилось и почему.** Для каждого параметра — старое значение, новое и объяснение. Кнопка **«ИГРАТЬ»** запускает Rust через Steam (`steam://rungameid/252490`).
 6. **Умеет откатиться.** «Откатить изменения» возвращает `client.cfg` из резервной копии (только при закрытой игре).
+7. **Проверяет обновления.** «Проверить обновления» запрашивает последний релиз через GitHub Releases API и сравнивает его с установленной версией; если вышла новая — открывает страницу релиза в браузере.
 
 ![Экран результата Oxidizer](docs/screenshot-result.png)
 
@@ -86,6 +89,13 @@ Oxidizer **не меняет** параметры запуска. Но если 
 - Кнопка **«Откатить изменения»** на экране результата возвращает `client.cfg` из активного бэкапа. Пока игра запущена, откат отклоняется.
 - Вручную: закрой Rust и скопируй `client.cfg` из нужной папки бэкапа в `<папка Rust>\cfg\client.cfg`.
 
+## Обновления
+
+- Кнопка **«Проверить обновления»** есть на стартовом экране, на экране результата и в окне «Как это работает».
+- Запрос идёт только по нажатию: один `GET` к `api.github.com/repos/onkness0-hub/Oxidizer/releases/latest` через системный WinHTTP (TLS Windows, без сторонних библиотек и без отправки данных о ПК).
+- Если на GitHub вышла версия новее установленной, Oxidizer покажет список изменений и предложит открыть страницу релиза в браузере. Автоскачивания и фоновых проверок нет.
+- Если интернета нет или GitHub недоступен, окно подскажет открыть страницу релизов вручную.
+
 ## Требования
 
 - Windows 10 или 11 (x64).
@@ -112,7 +122,7 @@ Oxidizer **не меняет** параметры запуска. Но если 
 git clone https://github.com/onkness0-hub/Oxidizer.git
 cd Oxidizer
 
-.\build.ps1 -Test       # 15 юнит-тестов
+.\build.ps1 -Test       # 21 юнит-тест
 .\build.ps1 -Release    # релизная сборка → Oxidizer.exe рядом со скриптом
 .\build.ps1 -Release -Run
 ```
@@ -125,7 +135,9 @@ cd Oxidizer
 .\build.ps1 -Test
 ```
 
-15 юнит-тестов покрывают парсинг и форматирование `client.cfg`, VDF/ACF Steam, разбор логов Ferrite, оценку видеокарт по названию, ограничения по VRAM/ОЗУ/потокам, подбор профиля для RTX 3050, идемпотентность и уважение уже низких настроек.
+21 юнит-тест покрывает парсинг и форматирование `client.cfg`, VDF/ACF Steam, разбор логов Ferrite, оценку видеокарт по названию, ограничения по VRAM/ОЗУ/потокам, подбор профиля для RTX 3050, идемпотентность, уважение уже низких настроек, а также разбор ответа GitHub Releases API и сравнение версий (включая предрелизы).
+
+В репозитории настроен CI (GitHub Actions): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` и релизная сборка на `windows-latest`.
 
 ## Ограничения
 
@@ -140,17 +152,37 @@ cd Oxidizer
 ```
 Oxidizer/
 ├─ src/
-│  ├─ main.rs        окно (tao), WebView2 (wry), IPC, сценарии СТАРТ/откат/путь
-│  ├─ steam.rs       поиск Steam и Rust, VDF/ACF, параметры запуска, запуск игры
-│  ├─ sysinfo.rs     железо, парсинг логов Ferrite, процессы Rust, закрытие игры
-│  ├─ config.rs      client.cfg, атомарная запись, бэкапы, state.json
-│  └─ optimizer.rs   подбор профиля и 39 параметров, вердикты, тесты
-├─ ui/               index.html, style.css, app.js (встраиваются в exe)
-├─ docs/             скриншоты для README
-├─ build.ps1         сборка/тесты (MSVC или GNU + WinLibs)
+│  ├─ main.rs          окно (tao), WebView2 (wry), IPC, сценарии СТАРТ/откат/путь/обновления
+│  ├─ steam.rs         поиск Steam и Rust, VDF/ACF, параметры запуска, запуск игры
+│  ├─ sysinfo.rs       железо, парсинг логов Ferrite, процессы Rust, закрытие игры
+│  ├─ config.rs        client.cfg, атомарная запись, бэкапы, state.json
+│  ├─ optimizer/       подбор профиля и 39 параметров
+│  │  ├─ mod.rs        публичные типы и главная функция plan()
+│  │  ├─ tiers.rs      оценка видеокарты и выбор уровня профиля
+│  │  ├─ params.rs     таблица параметров и правила их значений
+│  │  ├─ verdict.rs    вердикты, заметки и диагностика
+│  │  └─ tests.rs      юнит-тесты оптимизатора
+│  ├─ update.rs        проверка обновлений через GitHub Releases API (WinHTTP)
+│  └─ shell.rs         открытие папок в проводнике и ссылок в браузере
+├─ ui/                 index.html, style.css, app.js (встраиваются в exe)
+├─ docs/               скриншоты для README
+├─ .github/            CI и шаблоны issue / pull request
+├─ build.ps1           сборка/тесты (MSVC или GNU + WinLibs)
+├─ CHANGELOG.md        история версий
+├─ CONTRIBUTING.md     как помочь проекту
+├─ SECURITY.md         политика безопасности
 ├─ Cargo.toml / Cargo.lock
 └─ LICENSE
 ```
+
+## Участие в проекте
+
+Проект открыт для идей, багрепортов и pull request'ов:
+
+- как собрать, что проверить перед PR и каких правил придерживаться — в [CONTRIBUTING.md](CONTRIBUTING.md);
+- история изменений — в [CHANGELOG.md](CHANGELOG.md);
+- как сообщить об уязвимости — в [SECURITY.md](SECURITY.md);
+- идеи и ошибки — через [Issues](https://github.com/onkness0-hub/Oxidizer/issues) (шаблоны подскажут, какие данные приложить).
 
 ## Лицензия
 

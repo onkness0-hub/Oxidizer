@@ -1,6 +1,6 @@
 [package]
 name = "oxidizer"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 authors = ["Oxidizer contributors"]
 description = "Oxidizer — automatic settings optimizer for Rust (New Engine / Ferrite): scans your PC and tunes client.cfg for your hardware"
@@ -8,7 +8,7 @@ license = "MIT"
 readme = "README.md"
 repository = "https://github.com/onkness0-hub/Oxidizer"
 homepage = "https://github.com/onkness0-hub/Oxidizer#readme"
-keywords = ["rust", "game", "optimizer", "ferrite", "new-engine", "windows"]
+keywords = ["rust", "game", "optimizer", "ferrite", "windows"]
 categories = ["games", "gui"]
 
 [dependencies]
@@ -23,10 +23,12 @@ wry = { version = "0.58", features = ["devtools"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Power",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 

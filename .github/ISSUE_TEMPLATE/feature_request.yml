@@ -1,0 +1,41 @@
+name: Идея / улучшение
+description: Предложить новую возможность или улучшение
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Какая задача или проблема
+      description: Что сейчас мешает или чего не хватает? Опиши ситуацию, а не только готовое решение
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Предлагаемое решение
+      description: Как бы ты хотел(а), чтобы это работало в Oxidizer
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Альтернативы и обходные пути
+      description: Что можно сделать сейчас и почему это неудобно
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Данные в поддержку
+      description: Лог Ferrite, названия ключей `client.cfg`, ссылки на документацию или примеры
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Согласие с принципами проекта
+      options:
+        - label: Идея не требует инжектов, чтения памяти игры, обхода EAC, телеметрии или фоновых сетевых запросов
+          required: true

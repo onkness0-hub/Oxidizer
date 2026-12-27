@@ -1,0 +1,82 @@
+name: Баг-репорт
+description: Что-то работает не так, как ожидалось
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо, что помогаешь сделать Oxidizer лучше! Заполни поля ниже — это сэкономит время на диагностику.
+        Не прикладывай SteamID, логины и полные пути с именем пользователя (замени на `C:\Users\<user>`).
+
+  - type: input
+    id: version
+    attributes:
+      label: Версия Oxidizer
+      description: Видна внизу стартового экрана, на экране результата или в окне «Как это работает»
+      placeholder: "1.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: gpu_kind
+    attributes:
+      label: Видеокарта
+      options:
+        - NVIDIA (дискретная)
+        - AMD (дискретная)
+        - Intel Arc (дискретная)
+        - Встроенная графика (Intel / AMD / другая)
+        - Не знаю
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Железо и система
+      description: CPU, ОЗУ, VRAM, версия Windows и драйвера видеокарты
+      placeholder: "i7-12700H, 16 ГБ, RTX 3050 Laptop 4 ГБ, Windows 11 23H2, NVIDIA 621.14"
+
+  - type: dropdown
+    id: screen
+    attributes:
+      label: На каком экране проблема
+      options:
+        - Стартовый экран / сканирование
+        - Оптимизация и запись client.cfg
+        - Экран результата / откат
+        - Запуск Rust кнопкой «ИГРАТЬ»
+        - Проверка обновлений
+        - Окно «Как это работает» / интерфейс
+        - Другое
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения и что произошло
+      description: Что ты делал, что ожидал увидеть и что получилось на самом деле
+      placeholder: |
+        1. Запустил Oxidizer.exe
+        2. Нажал СТАРТ
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Лог Ferrite и текст ошибки
+      description: Фрагмент `local\logs\client-*.log` (строки про GPU, VRAM, `Command not found`) или сообщение из Oxidizer
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Проверки
+      options:
+        - label: Rust установлена на ветке `new-engine`, и файл `cfg\client.cfg` существует
+        - label: Я проверил(а), что в issue нет персональных данных и секретов
+          required: true

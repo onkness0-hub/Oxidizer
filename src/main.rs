@@ -12,8 +12,10 @@
 
 mod config;
 mod optimizer;
+mod shell;
 mod steam;
 mod sysinfo;
+mod update;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -105,6 +107,8 @@ enum Cmd {
     Close,
     OpenBackups,
     OpenGameFolder,
+    OpenUrl { url: String },
+    CheckUpdate,
     SetPath { path: String },
 }
 
@@ -202,8 +206,12 @@ fn run_start(app_data: &Path) -> Result<StartOutcome, ApiError> {
     }
 
     let config_path = PathBuf::from(&rust.config_path);
-    let original_bytes = fs::read(&config_path)
-        .map_err(|e| ApiError::new("write_failed", format!("Не удалось прочитать client.cfg: {e}")))?;
+    let original_bytes = fs::read(&config_path).map_err(|e| {
+        ApiError::new(
+            "write_failed",
+            format!("Не удалось прочитать client.cfg: {e}"),
+        )
+    })?;
     let cfg = ClientConfig::load(&config_path).map_err(|e| ApiError::new("write_failed", e))?;
 
     let plan = optimizer::plan(&PlanInput {
@@ -255,7 +263,10 @@ fn run_start(app_data: &Path) -> Result<StartOutcome, ApiError> {
     let updated = optimizer::apply_plan(&cfg, &plan.changes);
     let rendered = updated.render();
     if let Err(e) = config::write_atomic(&config_path, rendered.as_bytes()) {
-        return Err(ApiError::new("write_failed", format!("Не удалось записать client.cfg: {e}")));
+        return Err(ApiError::new(
+            "write_failed",
+            format!("Не удалось записать client.cfg: {e}"),
+        ));
     }
 
     // Проверяем, что движок увидит ровно то, что мы записали.
@@ -265,7 +276,10 @@ fn run_start(app_data: &Path) -> Result<StartOutcome, ApiError> {
             let _ = config::restore_backup(app_data, &backup.id, &config_path);
             return Err(ApiError::new(
                 "write_failed",
-                format!("Проверка после записи не прошла ({}). Исходный конфиг восстановлен из бэкапа.", ch.key),
+                format!(
+                    "Проверка после записи не прошла ({}). Исходный конфиг восстановлен из бэкапа.",
+                    ch.key
+                ),
             ));
         }
     }
@@ -297,10 +311,14 @@ fn run_rollback(app_data: &Path) -> Result<Value, ApiError> {
     }
     let mut state = config::load_state(app_data);
     let Some(id) = state.last_backup_id.clone() else {
-        return Err(ApiError::new("no_backup", "Нет активного бэкапа для отката."));
+        return Err(ApiError::new(
+            "no_backup",
+            "Нет активного бэкапа для отката.",
+        ));
     };
     let config_path = PathBuf::from(&snap.rust.config_path);
-    config::restore_backup(app_data, &id, &config_path).map_err(|e| ApiError::new("rollback_failed", e))?;
+    config::restore_backup(app_data, &id, &config_path)
+        .map_err(|e| ApiError::new("rollback_failed", e))?;
     state.last_backup_id = None;
     config::save_state(app_data, &state);
     let fresh = build_snapshot(app_data);
@@ -312,7 +330,11 @@ fn run_set_path(app_data: &Path, path: &str) -> Result<Snapshot, ApiError> {
     let old = config::load_state(app_data).manual_rust_path;
     {
         let mut state = config::load_state(app_data);
-        state.manual_rust_path = if trimmed.is_empty() { None } else { Some(trimmed.clone()) };
+        state.manual_rust_path = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.clone())
+        };
         config::save_state(app_data, &state);
     }
     if trimmed.is_empty() {
@@ -323,7 +345,10 @@ fn run_set_path(app_data: &Path, path: &str) -> Result<Snapshot, ApiError> {
         let mut state = config::load_state(app_data);
         state.manual_rust_path = old;
         config::save_state(app_data, &state);
-        return Err(ApiError::new("bad_path", format!("Папка не найдена: {trimmed}")));
+        return Err(ApiError::new(
+            "bad_path",
+            format!("Папка не найдена: {trimmed}"),
+        ));
     }
     let snap = build_snapshot(app_data);
     let resolved = PathBuf::from(&snap.rust.rust_dir);
@@ -351,7 +376,11 @@ fn handle_worker(cmd: Cmd, app_data: PathBuf, proxy: EventLoopProxy<UserEvent>) 
         },
         Cmd::Play => match steam::launch_game() {
             Ok(()) => reply(&proxy, "play", &json!({ "ok": true })),
-            Err(e) => reply(&proxy, "play", &json!({ "ok": false, "error": ApiError::new("launch_failed", e) })),
+            Err(e) => reply(
+                &proxy,
+                "play",
+                &json!({ "ok": false, "error": ApiError::new("launch_failed", e) }),
+            ),
         },
         Cmd::Rollback => match run_rollback(&app_data) {
             Ok(v) => reply(&proxy, "rollback", &v),
@@ -359,21 +388,52 @@ fn handle_worker(cmd: Cmd, app_data: PathBuf, proxy: EventLoopProxy<UserEvent>) 
         },
         Cmd::CloseGame => match sysinfo::close_rust_graceful() {
             Ok(()) => reply(&proxy, "close_game", &json!({ "ok": true })),
-            Err(e) => reply(&proxy, "close_game", &json!({ "ok": false, "error": ApiError::new("close_failed", e) })),
+            Err(e) => reply(
+                &proxy,
+                "close_game",
+                &json!({ "ok": false, "error": ApiError::new("close_failed", e) }),
+            ),
         },
         Cmd::SetPath { path } => match run_set_path(&app_data, &path) {
-            Ok(snap) => reply(&proxy, "set_path", &json!({ "ok": true, "bootstrap": snap })),
+            Ok(snap) => reply(
+                &proxy,
+                "set_path",
+                &json!({ "ok": true, "bootstrap": snap }),
+            ),
             Err(err) => reply(&proxy, "set_path", &json!({ "ok": false, "error": err })),
         },
         Cmd::OpenBackups => {
-            let _ = steam::open_folder(&config::backups_dir(&app_data));
+            let _ = shell::open_folder(&config::backups_dir(&app_data));
         }
         Cmd::OpenGameFolder => {
             let snap = build_snapshot(&app_data);
             if snap.rust.found {
-                let _ = steam::open_folder(Path::new(&snap.rust.rust_dir));
+                let _ = shell::open_folder(Path::new(&snap.rust.rust_dir));
             }
         }
+        Cmd::OpenUrl { url } => {
+            let result = if url.starts_with(update::ALLOWED_URL_PREFIX) {
+                shell::open_url(&url)
+            } else {
+                Err("Ссылка не относится к репозиторию Oxidizer.".to_string())
+            };
+            match result {
+                Ok(()) => reply(&proxy, "open_url", &json!({ "ok": true })),
+                Err(e) => reply(
+                    &proxy,
+                    "open_url",
+                    &json!({ "ok": false, "error": ApiError::new("open_failed", e) }),
+                ),
+            }
+        }
+        Cmd::CheckUpdate => match update::check_latest() {
+            Ok(info) => reply(&proxy, "update", &json!({ "ok": true, "update": info })),
+            Err(e) => reply(
+                &proxy,
+                "update",
+                &json!({ "ok": false, "error": ApiError::new("update_failed", e) }),
+            ),
+        },
         Cmd::Minimize | Cmd::Maximize | Cmd::Drag | Cmd::Close => {}
     }
 }
@@ -438,7 +498,10 @@ fn initial_window_size(event_loop: &tao::event_loop::EventLoop<UserEvent>) -> Ph
     const MAX_H: f64 = 780.0;
     const MIN_W: f64 = 960.0;
     const MIN_H: f64 = 660.0;
-    let Some(monitor) = event_loop.primary_monitor().or_else(|| event_loop.available_monitors().next()) else {
+    let Some(monitor) = event_loop
+        .primary_monitor()
+        .or_else(|| event_loop.available_monitors().next())
+    else {
         return PhysicalSize::new(1140, 780);
     };
     let scale = monitor.scale_factor();
@@ -446,8 +509,12 @@ fn initial_window_size(event_loop: &tao::event_loop::EventLoop<UserEvent>) -> Ph
     if screen.width == 0 || screen.height == 0 {
         return PhysicalSize::new(1140, 780);
     }
-    let width = (screen.width as f64 * 0.9).min(MAX_W * scale).max(MIN_W * scale);
-    let height = (screen.height as f64 * 0.9).min(MAX_H * scale).max(MIN_H * scale);
+    let width = (screen.width as f64 * 0.9)
+        .min(MAX_W * scale)
+        .max(MIN_W * scale);
+    let height = (screen.height as f64 * 0.9)
+        .min(MAX_H * scale)
+        .max(MIN_H * scale);
     PhysicalSize::new(
         width.min(screen.width as f64).round() as u32,
         height.min(screen.height as f64).round() as u32,
@@ -455,7 +522,10 @@ fn initial_window_size(event_loop: &tao::event_loop::EventLoop<UserEvent>) -> Ph
 }
 
 fn center_window(window: &Window) {
-    let Some(monitor) = window.current_monitor().or_else(|| window.primary_monitor()) else {
+    let Some(monitor) = window
+        .current_monitor()
+        .or_else(|| window.primary_monitor())
+    else {
         return;
     };
     let outer = window.outer_size();
@@ -525,12 +595,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     event_loop.run(move |event, _target, control_flow| {
         *control_flow = ControlFlow::Wait;
         match event {
-            Event::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested => {
-                    *control_flow = ControlFlow::Exit;
-                }
-                _ => {}
-            },
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
             Event::UserEvent(UserEvent::Reply(js)) => {
                 let _ = webview.evaluate_script(&js);
             }
@@ -538,7 +608,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Ok(cmd) = serde_json::from_str::<Cmd>(&body) {
                     match cmd {
                         Cmd::Minimize => {
-                            let _ = window.set_minimized(true);
+                            window.set_minimized(true);
                         }
                         Cmd::Maximize => {
                             window.set_maximized(!window.is_maximized());

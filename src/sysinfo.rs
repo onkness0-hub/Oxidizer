@@ -163,7 +163,12 @@ fn reg_string(root: winreg::HKEY, path: &str, value: &str) -> Option<String> {
 
 fn vendor_from_name(name: &str) -> &'static str {
     let n = name.to_ascii_lowercase();
-    if n.contains("nvidia") || n.contains("geforce") || n.contains("rtx") || n.contains("gtx") || n.contains("quadro") {
+    if n.contains("nvidia")
+        || n.contains("geforce")
+        || n.contains("rtx")
+        || n.contains("gtx")
+        || n.contains("quadro")
+    {
         "NVIDIA"
     } else if n.contains("amd") || n.contains("radeon") || n.contains("ati ") {
         "AMD"
@@ -184,7 +189,14 @@ pub fn is_integrated_gpu_name(name: &str) -> bool {
         if discrete_arc && !n.contains("graphics") {
             return false;
         }
-        if discrete_arc && (n.contains("a380") || n.contains("a580") || n.contains("a750") || n.contains("a770") || n.contains("b570") || n.contains("b580")) {
+        if discrete_arc
+            && (n.contains("a380")
+                || n.contains("a580")
+                || n.contains("a750")
+                || n.contains("a770")
+                || n.contains("b570")
+                || n.contains("b580"))
+        {
             return false;
         }
         return true;
@@ -194,20 +206,23 @@ pub fn is_integrated_gpu_name(name: &str) -> bool {
         return true;
     }
     if n.contains("radeon") {
-        let discrete = n.contains("rx ") || n.contains("rx(tm)") || n.contains("rx-") || n.contains("vega 56") || n.contains("vega 64") || n.contains("vii");
+        let discrete = n.contains("rx ")
+            || n.contains("rx(tm)")
+            || n.contains("rx-")
+            || n.contains("vega 56")
+            || n.contains("vega 64")
+            || n.contains("vii");
         return !discrete;
     }
-    if n.contains("microsoft basic") {
-        return true;
-    }
-    false
+    n.contains("microsoft basic")
 }
 
 fn registry_gpus() -> Vec<GpuInfo> {
     use winreg::RegKey;
     use winreg::enums::HKEY_LOCAL_MACHINE;
 
-    const CLASS_KEY: &str = "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    const CLASS_KEY: &str =
+        "SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}";
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
     let Ok(class) = hklm.open_subkey(CLASS_KEY) else {
         return Vec::new();
@@ -239,23 +254,33 @@ fn registry_gpus() -> Vec<GpuInfo> {
             .map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}"))
             .unwrap_or_default();
 
-        let mut vram_bytes: u64 = key.get_value("HardwareInformation.qwMemorySize").unwrap_or(0);
-        if vram_bytes == 0 {
-            if let Ok(raw) = key.get_raw_value("HardwareInformation.MemorySize") {
-                let bytes = raw.bytes;
-                // 8 байт — это QWORD (карты с >4 ГБ), 4 байта — старый DWORD.
-                if bytes.len() >= 8 {
-                    vram_bytes = u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
-                } else if bytes.len() >= 4 {
-                    vram_bytes = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
-                }
+        let mut vram_bytes: u64 = key
+            .get_value("HardwareInformation.qwMemorySize")
+            .unwrap_or(0);
+        if vram_bytes == 0
+            && let Ok(raw) = key.get_raw_value("HardwareInformation.MemorySize")
+        {
+            let bytes = raw.bytes;
+            // 8 байт — это QWORD (карты с >4 ГБ), 4 байта — старый DWORD.
+            if bytes.len() >= 8 {
+                vram_bytes = u64::from_le_bytes(bytes[..8].try_into().unwrap_or([0; 8]));
+            } else if bytes.len() >= 4 {
+                vram_bytes = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as u64;
             }
         }
-        let vram_mb = if vram_bytes > 0 { (vram_bytes / (1024 * 1024)).max(1) } else { 0 };
+        let vram_mb = if vram_bytes > 0 {
+            (vram_bytes / (1024 * 1024)).max(1)
+        } else {
+            0
+        };
         let integrated = is_integrated_gpu_name(&name);
         gpus.push(GpuInfo {
             vendor: vendor_from_name(&name).to_string(),
-            kind: if integrated { "integrated".into() } else { "discrete".into() },
+            kind: if integrated {
+                "integrated".into()
+            } else {
+                "discrete".into()
+            },
             name,
             vram_mb,
             driver,
@@ -273,8 +298,8 @@ fn scan_displays() -> Vec<DisplayInfo> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Graphics::Gdi::{
-            DEVMODEW, DISPLAY_DEVICEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_PRIMARY_DEVICE, EnumDisplayDevicesW,
-            EnumDisplaySettingsW,
+            DEVMODEW, DISPLAY_DEVICE_ACTIVE, DISPLAY_DEVICE_PRIMARY_DEVICE, DISPLAY_DEVICEW,
+            EnumDisplayDevicesW, EnumDisplaySettingsW,
         };
         const ENUM_CURRENT_SETTINGS: u32 = u32::MAX;
         let mut out = Vec::new();
@@ -290,12 +315,18 @@ fn scan_displays() -> Vec<DisplayInfo> {
             }
             let mut dm: DEVMODEW = unsafe { std::mem::zeroed() };
             dm.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
-            let ok = unsafe { EnumDisplaySettingsW(dd.DeviceName.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm) };
+            let ok = unsafe {
+                EnumDisplaySettingsW(dd.DeviceName.as_ptr(), ENUM_CURRENT_SETTINGS, &mut dm)
+            };
             if ok == 0 {
                 continue;
             }
             let name = String::from_utf16_lossy(
-                &dd.DeviceString[..dd.DeviceString.iter().position(|&c| c == 0).unwrap_or(dd.DeviceString.len())],
+                &dd.DeviceString[..dd
+                    .DeviceString
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(dd.DeviceString.len())],
             );
             let info = DisplayInfo {
                 name,
@@ -325,7 +356,10 @@ fn scan_ram() -> (u64, u64) {
         mem.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
         let ok = unsafe { GlobalMemoryStatusEx(&mut mem) };
         if ok != 0 {
-            return (mem.ullTotalPhys / (1024 * 1024), mem.ullAvailPhys / (1024 * 1024));
+            return (
+                mem.ullTotalPhys / (1024 * 1024),
+                mem.ullAvailPhys / (1024 * 1024),
+            );
         }
         (0, 0)
     }
@@ -356,14 +390,22 @@ fn scan_battery() -> bool {
 fn system_model() -> String {
     use winreg::enums::HKEY_LOCAL_MACHINE;
     let path = "SYSTEM\\CurrentControlSet\\Control\\SystemInformation";
-    let manufacturer = reg_string(HKEY_LOCAL_MACHINE, path, "SystemManufacturer").unwrap_or_default();
+    let manufacturer =
+        reg_string(HKEY_LOCAL_MACHINE, path, "SystemManufacturer").unwrap_or_default();
     let product = reg_string(HKEY_LOCAL_MACHINE, path, "SystemProductName").unwrap_or_default();
     let m = manufacturer.trim();
     let p = product.trim();
-    if p.is_empty() || p.eq_ignore_ascii_case("System Product Name") || p.eq_ignore_ascii_case("To be filled by O.E.M.") {
+    if p.is_empty()
+        || p.eq_ignore_ascii_case("System Product Name")
+        || p.eq_ignore_ascii_case("To be filled by O.E.M.")
+    {
         return String::new();
     }
-    let m_clean = if m.eq_ignore_ascii_case("System manufacturer") { "" } else { m };
+    let m_clean = if m.eq_ignore_ascii_case("System manufacturer") {
+        ""
+    } else {
+        m
+    };
     if m_clean.is_empty() {
         p.to_string()
     } else {
@@ -382,7 +424,9 @@ fn windows_version() -> String {
         return "Windows".to_string();
     }
     // В реестре Windows 11 часто всё ещё называется Windows 10.
-    let product = if build.parse::<u32>().map(|b| b >= 22000).unwrap_or(false) && product.contains("Windows 10") {
+    let product = if build.parse::<u32>().map(|b| b >= 22000).unwrap_or(false)
+        && product.contains("Windows 10")
+    {
         product.replace("Windows 10", "Windows 11")
     } else {
         product
@@ -403,7 +447,9 @@ pub fn scan_hardware_base() -> Hardware {
     )
     .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
     .unwrap_or_else(|| "Неизвестный процессор".to_string());
-    let cpu_threads = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(0);
+    let cpu_threads = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(0);
     let (ram_mb, ram_avail_mb) = scan_ram();
     let mut gpus = registry_gpus();
     let displays = scan_displays();
@@ -416,7 +462,9 @@ pub fn scan_hardware_base() -> Hardware {
         || model_lower.contains("legion")
         || model_lower.contains("rog ")
         || model_lower.contains("tuf ")
-        || gpus.iter().any(|g| g.name.to_ascii_lowercase().contains("laptop"));
+        || gpus
+            .iter()
+            .any(|g| g.name.to_ascii_lowercase().contains("laptop"));
     if gpus.is_empty() {
         gpus.push(GpuInfo {
             name: "Видеокарта не определена".to_string(),
@@ -448,8 +496,15 @@ pub fn merge_log_into_hardware(hw: &mut Hardware, log: &LogInsights) {
     if let Some(picked) = &log.picked_gpu {
         let mut matched = false;
         for g in hw.gpus.iter_mut() {
-            if g.name.eq_ignore_ascii_case(&picked.name) || g.name.contains(&picked.name) || picked.name.contains(&g.name) {
-                g.vram_mb = if picked.vram_mb > 0 { picked.vram_mb } else { g.vram_mb };
+            if g.name.eq_ignore_ascii_case(&picked.name)
+                || g.name.contains(&picked.name)
+                || picked.name.contains(&g.name)
+            {
+                g.vram_mb = if picked.vram_mb > 0 {
+                    picked.vram_mb
+                } else {
+                    g.vram_mb
+                };
                 g.vulkan = Some(picked.vulkan.clone());
                 g.kind = picked.kind.clone();
                 g.driver = picked.driver_info.clone();
@@ -478,7 +533,11 @@ pub fn merge_log_into_hardware(hw: &mut Hardware, log: &LogInsights) {
         }
     }
     for other in &log.other_gpus {
-        if hw.gpus.iter().any(|g| g.name.eq_ignore_ascii_case(&other.name)) {
+        if hw
+            .gpus
+            .iter()
+            .any(|g| g.name.eq_ignore_ascii_case(&other.name))
+        {
             continue;
         }
         hw.gpus.push(GpuInfo {
@@ -550,44 +609,60 @@ fn parse_gpu_line(line: &str, picked: bool) -> Option<LogGpu> {
 
 /// Разбирает содержимое лога клиента Ferrite.
 pub fn parse_log_text(text: &str) -> LogInsights {
-    static RE_RENDER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(\d{3,5})x(\d{3,5}) (FullScreenWindow|Windowed|ExclusiveFullScreen|FullScreen)").unwrap());
-    static RE_OVER: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"memory heap \d+ is used past its budget, (\d+) MiB of (\d+) MiB").unwrap());
-    static RE_NOT_FOUND: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Command '([^']+)' not found").unwrap());
+    static RE_RENDER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(\d{3,5})x(\d{3,5}) (FullScreenWindow|Windowed|ExclusiveFullScreen|FullScreen)",
+        )
+        .unwrap()
+    });
+    static RE_OVER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"memory heap \d+ is used past its budget, (\d+) MiB of (\d+) MiB").unwrap()
+    });
+    static RE_NOT_FOUND: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"Command '([^']+)' not found").unwrap());
     static RE_GPU_SPIKE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"device frame \d+'s GPU work took").unwrap());
-    static RE_BRANCH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^Branch: (.+)$").unwrap());
-    static RE_VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^Engine Version: (.+)$").unwrap());
-    static RE_CHANGESET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^Changeset: (.+)$").unwrap());
-    static RE_BUILD_DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^Build Date: (.+)$").unwrap());
-    static RE_STEAMID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^SteamID: (\d+)").unwrap());
+    static RE_BRANCH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^Branch: (.+)$").unwrap());
+    static RE_VERSION: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^Engine Version: (.+)$").unwrap());
+    static RE_CHANGESET: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^Changeset: (.+)$").unwrap());
+    static RE_BUILD_DATE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^Build Date: (.+)$").unwrap());
+    static RE_STEAMID: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?m)^SteamID: (\d+)").unwrap());
 
     let mut info = LogInsights {
         found: true,
-        engine_tag: if text.contains("ferrite-client") { Some("ferrite-client".to_string()) } else { None },
+        engine_tag: if text.contains("ferrite-client") {
+            Some("ferrite-client".to_string())
+        } else {
+            None
+        },
         ..LogInsights::default()
     };
     info.branch = RE_BRANCH.captures(text).map(|c| c[1].trim().to_string());
     info.version = RE_VERSION.captures(text).map(|c| c[1].trim().to_string());
     info.changeset = RE_CHANGESET.captures(text).map(|c| c[1].trim().to_string());
-    info.build_date = RE_BUILD_DATE.captures(text).map(|c| c[1].trim().to_string());
+    info.build_date = RE_BUILD_DATE
+        .captures(text)
+        .map(|c| c[1].trim().to_string());
     info.steam_id64 = RE_STEAMID.captures(text).map(|c| c[1].trim().to_string());
 
     let mut seen_not_found: Vec<String> = Vec::new();
     for line in text.lines() {
-        if line.contains("[picked]") {
-            if let Some(g) = parse_gpu_line(line, true) {
-                info.picked_gpu = Some(g);
-                continue;
-            }
+        if line.contains("[picked]")
+            && let Some(g) = parse_gpu_line(line, true)
+        {
+            info.picked_gpu = Some(g);
+            continue;
         }
-        if line.contains("(discrete,") || line.contains("(integrated,") {
-            if let Some(g) = parse_gpu_line(line, false) {
-                if !info.other_gpus.iter().any(|o| o.name == g.name) {
-                    info.other_gpus.push(g);
-                }
-            }
+        if (line.contains("(discrete,") || line.contains("(integrated,"))
+            && let Some(g) = parse_gpu_line(line, false)
+            && !info.other_gpus.iter().any(|o| o.name == g.name)
+        {
+            info.other_gpus.push(g);
         }
         for cap in RE_OVER.captures_iter(line) {
             info.vram_over_budget_messages += 1;
@@ -603,12 +678,12 @@ pub fn parse_log_text(text: &str) -> LogInsights {
         if RE_GPU_SPIKE.is_match(line) {
             info.gpu_work_spikes += 1;
         }
-        if info.render_width.is_none() {
-            if let Some(cap) = RE_RENDER.captures(line) {
-                info.render_width = cap[1].parse().ok();
-                info.render_height = cap[2].parse().ok();
-                info.render_mode = Some(cap[3].to_string());
-            }
+        if info.render_width.is_none()
+            && let Some(cap) = RE_RENDER.captures(line)
+        {
+            info.render_width = cap[1].parse().ok();
+            info.render_height = cap[2].parse().ok();
+            info.render_mode = Some(cap[3].to_string());
         }
     }
     // other_gpus исключает выбранную карту
@@ -629,10 +704,14 @@ pub fn parse_logs(rust_dir: &Path) -> LogInsights {
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if !name.starts_with("client-") || !name.ends_with(".log") || name.ends_with(".stderr.log") {
+        if !name.starts_with("client-") || !name.ends_with(".log") || name.ends_with(".stderr.log")
+        {
             continue;
         }
-        let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
         if best.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
             best = Some((modified, path));
         }
@@ -659,7 +738,8 @@ fn list_rust_pids() -> Vec<(u32, String)> {
     {
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
         };
         let mut out = Vec::new();
         unsafe {
@@ -671,7 +751,11 @@ fn list_rust_pids() -> Vec<(u32, String)> {
             entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
             if Process32FirstW(snap, &mut entry) != 0 {
                 loop {
-                    let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
                     let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
                     let lower = name.to_ascii_lowercase();
                     if lower == "rustclient.exe" || lower == "rust.exe" {
@@ -702,11 +786,11 @@ pub fn rust_processes() -> Vec<String> {
 
 #[cfg(windows)]
 fn post_close_to_pids(pids: &[u32]) {
-    use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, TRUE};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
     };
+    use windows_sys::core::BOOL;
     struct Ctx<'a> {
         pids: &'a [u32],
     }
@@ -732,7 +816,7 @@ fn post_close_to_pids(pids: &[u32]) {
 pub fn close_rust_graceful() -> Result<(), String> {
     let initial: Vec<(u32, String)> = list_rust_pids()
         .into_iter()
-        .filter(|(_, n)| n.to_ascii_lowercase() == "rustclient.exe")
+        .filter(|(_, n)| n.eq_ignore_ascii_case("rustclient.exe"))
         .collect();
     if initial.is_empty() && list_rust_pids().is_empty() {
         return Ok(());
@@ -750,7 +834,9 @@ pub fn close_rust_graceful() -> Result<(), String> {
         }
         // Не вышла — завершаем принудительно.
         use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_TERMINATE, TerminateProcess,
+        };
         for (pid, _) in list_rust_pids() {
             unsafe {
                 let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
@@ -818,7 +904,10 @@ ferrite-gpu: memory heap 0 is used past its budget, 3500 MiB of 3368 MiB (the dr
         assert_eq!(info.last_over_budget_used_mb, Some(3500));
         assert_eq!(info.last_over_budget_total_mb, Some(3368));
         assert!(info.not_found_commands.contains(&"high".to_string()));
-        assert!(info.not_found_commands.contains(&"minidump_path".to_string()));
+        assert!(
+            info.not_found_commands
+                .contains(&"minidump_path".to_string())
+        );
     }
 
     #[test]
@@ -835,7 +924,9 @@ ferrite-gpu: memory heap 0 is used past its budget, 3500 MiB of 3368 MiB (the dr
         assert!(is_integrated_gpu_name("Intel(R) Iris(R) Xe Graphics"));
         assert!(is_integrated_gpu_name("AMD Radeon(TM) Graphics"));
         assert!(is_integrated_gpu_name("Intel(R) UHD Graphics 630"));
-        assert!(!is_integrated_gpu_name("NVIDIA GeForce RTX 3050 Laptop GPU"));
+        assert!(!is_integrated_gpu_name(
+            "NVIDIA GeForce RTX 3050 Laptop GPU"
+        ));
         assert!(!is_integrated_gpu_name("AMD Radeon RX 7600 XT"));
         assert!(!is_integrated_gpu_name("Intel(R) Arc(TM) A770 Graphics"));
     }

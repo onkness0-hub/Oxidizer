@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Сообщить об уязвимости
+    url: https://github.com/onkness0-hub/Oxidizer/security/advisories/new
+    about: Приватный отчёт о проблеме безопасности — не создавай для этого публичное issue
+  - name: Как помочь проекту
+    url: https://github.com/onkness0-hub/Oxidizer/blob/main/CONTRIBUTING.md
+    about: Правила разработки, сборка из исходников и требования к pull request
+  - name: Кодекс поведения
+    url: https://github.com/onkness0-hub/Oxidizer/blob/main/CODE_OF_CONDUCT.md
+    about: Правила общения в сообществе проекта
